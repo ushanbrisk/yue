@@ -1,5 +1,5 @@
 """YuE2 song generation. Optional backends are imported only when requested."""
-__version__ = "0.1.6"
+__version__ = "0.1.5"
 
 
 def __getattr__(name):
