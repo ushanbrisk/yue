@@ -9,6 +9,11 @@ Checks, in order of how badly they hurt you:
   3. ABC token ids inside the ordinary text vocabulary (< 151643)
   4. prefix reconstructs exactly from protocol.token_prefixes
 
+The style and lyrics of a song come from its own text.json (written by
+make_text_conditions.py). The --style / --lyrics flags are only the fallback
+for songs without one, so that a whole library never silently shares a single
+prompt; pass --require-text to reject those songs instead.
+
 The manifest is JSONL, one record per song, ready for the dataset loader.
 
 usage:
@@ -34,9 +39,11 @@ def main() -> int:
     parser.add_argument("--labels", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--style", default="",
-                        help="Style caption used for every song (real data usually needs per-song captions)")
+                        help="Fallback style caption for songs without text.json")
     parser.add_argument("--lyrics", default="",
-                        help="Lyrics used for every song; '[instrumental]' when unknown")
+                        help="Fallback lyrics for songs without text.json; '[instrumental]' when unknown")
+    parser.add_argument("--require-text", action="store_true",
+                        help="Reject songs that have no per-song text.json")
     parser.add_argument("--require-abc", action="store_true")
     parser.add_argument("--strict", action="store_true", help="Fail on the first invalid song")
     args = parser.parse_args()
@@ -77,8 +84,27 @@ def main() -> int:
         elif args.require_abc:
             problems.append("score.abc missing")
 
-        style = args.style
-        lyrics = args.lyrics or "[instrumental]"
+        # Per-song text conditions come from make_text_conditions.py; the
+        # --style / --lyrics flags are only the fallback for songs that have no
+        # text.json, so that a whole library never silently shares one prompt.
+        style, lyrics, text_source = args.style, args.lyrics or "[instrumental]", "fallback"
+        lyrics_source = None
+        text_path = directory / "text.json"
+        if text_path.is_file():
+            try:
+                condition = read_json(text_path)
+            except json.JSONDecodeError as exc:
+                problems.append(f"text.json is not valid JSON: {exc}")
+                condition = None
+            if condition:
+                style = condition.get("style") or style
+                lyrics = condition.get("lyrics") or lyrics
+                text_source = "text.json"
+                lyrics_source = (condition.get("meta") or {}).get("lyrics_source")
+                if args.require_text and lyrics_source in ("failed", "offline_uncached"):
+                    problems.append(f"lyrics could not be fetched ({lyrics_source})")
+        elif args.require_text:
+            problems.append("text.json missing (run make_text_conditions.py first)")
         # The AR branch is trained with score dropout (community default 0.5),
         # so a sample needs both the score-free and the score-carrying prefix.
         # The instruction text differs per cot mode, so the two prefixes are
@@ -107,6 +133,8 @@ def main() -> int:
             "seconds": meta["seconds"],
             "style": style,
             "lyrics": lyrics,
+            "text_source": text_source,
+            "lyrics_source": lyrics_source,
             "abc": abc_text,
             "abc_ids": abc_ids,
             "prefix_off": prefixes["off"],

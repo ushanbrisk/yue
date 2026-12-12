@@ -13,6 +13,7 @@
 | **ABC 乐谱** | `m-a-p/SheetSage2` | ✅ 已下载 | `score.abc` | `.venv-sheetsage2` |
 | **声学 latent** | `m-a-p/YuE2-Vae`（**encoder**，不是 decoder） | ✅ 已下载 | `latent.npy` `[T,64]` float32 | conda `yue2` |
 | **semantic token** | `m-a-p/MERT-v2-FullSong` + 社区 head | ⚠️ MERT 已有，head 需下载一次 | `semantic.npy` `[T]` int32 | conda `yue2` |
+| **逐首文本条件** | NetEase LRC + `score.abc` 里读出的调速/调性 | ⚠️ 需要联网 | `text.json` | conda `yue2` |
 | **文本前缀** | 无需模型，用 `yue2.protocol.token_prefixes` | ✅ 本仓库 | `prefix_off/melody/full` | conda `yue2` |
 
 一句命令串起来（**注意 ABC 那步要换解释器**）：
@@ -34,9 +35,13 @@ $Y $S/training/scripts/make_latents.py --labels $S/training/data/labels --device
 # 3. semantic token（首次会自动下载社区 head）
 $Y $S/training/scripts/make_semantic.py --labels $S/training/data/labels --device cuda
 
-# 4. 校验 + 打包成训练 manifest
+# 4. 逐首 style / lyrics -> labels/<song_id>/text.json（联网抓 LRC）
+$Y $S/training/scripts/make_text_conditions.py --labels $S/training/data/labels \
+    --index $S/training/data/song_index.jsonl --cache $S/training/data/text_cache
+
+# 5. 校验 + 打包成训练 manifest
 $Y $S/training/scripts/build_dataset.py --labels $S/training/data/labels \
-    --out $S/training/data/manifest.jsonl --require-abc
+    --out $S/training/data/manifest.jsonl --require-abc --require-text
 ```
 
 > 三个模型脚本（`make_abc` / `make_latents` / `make_semantic`）都支持 `--limit N` 做小批量试跑；
@@ -242,7 +247,51 @@ YuE2 里有三个名字都像「tokenizer」的东西，输入输出完全不同
 > 本仓库已复制了一份到 `training/assets/sem_nbr_idx.npy`（32768×16 的最近邻 id）
 > 和 `training/assets/sem_nbr_cos.npy`（对应余弦相似度）。
 
-### 3.6 为什么 NAR 能用、AR 不能用
+#### 社区自己的 scaling 曲线：精度和数据量的关系
+
+上表那个 18.9 % 不是偶然。社区 README 给了自己训出来的全部 head：
+
+| head | 训练曲目数 | 步数 | top-1 | top-5 | top-1 或近邻 |
+|---|---|---|---|---|---|
+| v4 | 4,765 | — | 15.9 % | 39.2 % | 30.9 % |
+| v5 | 14,547 | 30,000（AdamW lr 5e-4, cosine） | **18.9 %** | 45.0 % | **34.1 %** |
+| v6 | 14,547 | joint, AUX_W=0.3 | 18.8 % | — | — |
+| v7 | 14,547 | joint, AUX_W=1.0 | 18.7 % | — | — |
+| v8 | 14,547 | joint, AUX_W=2.0 | **19.0 %** | — | — |
+| v9 | 14,547 | joint, AUX_W=4.0 | 18.7 % | — | — |
+
+**数据 ×3.05 → top-1 只 +3.0 个点。** 按 log-linear 拟合是 **6.19 点/decade**：
+
+```
+log10(200000 / 14547) = 1.138 decade
+预测 top-1 ≈ 18.9 + 6.19 × 1.138 ≈ 25.9 %      ← 实际大概 22~25 %（scaling 会衰减）
+```
+
+**所以「多 mint 20 万首」只值大约 +5 个点 top-1，而且不是当前最大的杠杆。**
+真正卡住的是**真实音频域**——社区在这条轴上只有 128 首真实歌（3 个艺术家），
+比 minted 域少 100 倍。完整论证见 [§9](#9-拿到标签之后三条下游训练路线)，
+待办与实验计划见 [`RESEARCH_NOTES.md`](./RESEARCH_NOTES.md)。
+
+> ⚠️ v4→v5 同时改了数据量和优化器/步数，那 3 个点不能全归给数据。
+> 要拿到干净的曲线必须自己跑受控实验（`RESEARCH_NOTES.md` §4.1）。
+
+#### 为什么精度有个天花板（改不了的部分）
+
+社区 head 在 **minted 音频**上——也就是「答案本身的渲染」，最理想的设定——也只有 19 %。
+原因是 VAE decoder 是有损的：喂给它 code X，渲染出音频 A，官方 tokenizer 跑 A 得到的可能不是 X。
+**head 只能从 A 里恢复「最像 X 的那个码」，信息本身就不全。**
+
+README 原话：*"near-miss codes render almost identically"*（差一点的码渲染出来几乎一样）。
+→ **这跟数据量无关**，加数据撞的是这层天花板。
+
+### 3.6 两个分支对 token 噪声的耐受度不一样
+
+> ⚠️ **更正（2026-12-11）**：本节早先写成「AR 不能用社区 token」，**说过头了**。
+> 事实是：**社区自己就在用社区 head 出的 token 训 AR LoRA**
+> （`ar_prep.py` 原文：*"Artist tracks: tokens from the joint_v1 head.
+> Minted: true semantic tokens."*），前提是配 **minted 正则包**做 50/50 混合、
+> 并且**只训 ≤1500 步**（README：*"past ~1,500 steps the model memorises the songs"*）。
+> 下面是更准确的版本。
 
 两个分支的训练目标根本不是一回事。
 
@@ -271,11 +320,24 @@ semantic token 只是**条件**，条件糊一点，模型照样能回归出正�
 
 这里 **semantic token 本身就是标准答案**，而 82 % 的帧答案是错的。
 
-后果不是"训练效果差一点"，而是**模型在学错误的统计规律**：
+后果不是"训练效果差一点"，而是**模型会照着脏标签学统计规律**：
 
 > 你告诉模型"这首歌的第 100 帧该唱 X"，但真实答案是 Y。
 > 模型老老实实地把概率质量挪到 Y 上。
-> 训几万首之后，模型学会的"token 语法"是一套**不存在的语法**。
+
+**但这不等于"AR 完全不能用社区 token"**——只要加两个约束就能用，这也是社区的实际做法：
+
+| 约束 | 做法 | 为什么 |
+|---|---|---|
+| **混入干净数据** | 50% minted 真 token + 50% 社区 head token | 防止模型学出一套「不存在的 token 语法」 |
+| **限制训练步数** | rank-64 LoRA，**≤1500 步**（社区选 step 800） | 再训就变成背谱（memorises the songs） |
+
+社区的 AR LoRA 配方（`ar_lora_cursor.py`）：
+`SCHED_STEPS=3000 CK_FROM=600 CK_EVERY=200 python ar_lora_cursor.py my_lora 1600 64 0.5 none 1e-4 0.08`
+→ rank=64 / 步数=1600 / 真实歌手占比=0.5 / 权重衰减=none / lr=1e-4 / **lyric-cursor 权重=0.08**。
+
+> lyric-cursor：先用 Demucs 分离人声，再用 MMS 强制对齐把歌词对齐到具体音符，
+> 作为额外监督信号（权重 0.08）。这个信号是社区独有的，比纯 token CE 信息量大得多。
 
 这就是 plan.md 里路线 A / B 分工的由来：
 
@@ -291,7 +353,7 @@ semantic token 只是**条件**，条件糊一点，模型照样能回归出正�
 ```
 mp3 ──[SheetSage2]───────────▶ ABC 乐谱        ✅ 官方工具，质量好，格式和 YuE2 完全兼容
 mp3 ──[YuE2-Vae encoder]────▶ latent          ✅ 官方工具，精确
-mp3 ──[社区 head]───────────▶ semantic token  ⚠️ 带噪 17.6%，只能用来训 NAR
+mp3 ──[社区 head]───────────▶ semantic token  ⚠️ 带噪 17.6%，主要用来训 NAR
 ```
 
 **semantic token 想干净？只有一条路：让 YuE2 自己生成歌**（路线 A），
@@ -313,8 +375,27 @@ labels/demo_song/
 ├── latent.npy       # float32 [T, 64]                     ← make_latents.py
 ├── latent.json      # 形状 / dtype / 来源
 ├── semantic.npy     # int32   [T]，取值 0..32767           ← make_semantic.py
-└── semantic.json    # 形状 / id 范围 / 来源
+├── semantic.json    # 形状 / id 范围 / 来源
+└── text.json        # 逐首 style / lyrics / 歌词时间轴      ← make_text_conditions.py
 ```
+
+`text.json` 长这样：
+
+```json
+{
+  "song_id": "101394",
+  "style": "bar, jazzy, late night, vocal, 88 bpm, key D",
+  "lyrics": "[Verse]\n月 冷冷拖长了 寂寞身影\n...",
+  "lyric_lines": [{"start": 44.74, "end": 53.57, "frame_start": 1118,
+                   "frame_end": 1339, "text": "月 冷冷拖长了 寂寞身影"}],
+  "meta": {"netease_id": "101394", "category": "酒吧", "artist": "胡夏",
+           "tempo": 88.0, "key": "D", "has_vocal": true,
+           "lyrics_source": "netease_lrc", "style_source": "category+abc"}
+}
+```
+
+`lyric_lines` 的 `frame_start` / `frame_end` 用的是 **25 Hz**——也就是 semantic token 的帧率，
+可以直接索引 `semantic.npy`，用来做社区那套 **lyric-cursor** 监督（见 §3.6）。
 
 然后 `build_dataset.py` 把它们合成训练用的 `manifest.jsonl`（每行一首）。
 
@@ -383,7 +464,7 @@ export YUE2_SEMANTIC_HEAD=tokenizer_head_joint_v8.safetensors   # 或 v5 / v4
 
 ---
 
-## 6. 五步操作详解
+## 6. 六步操作详解
 
 ### Step 0 — 索引原始音频：`prepare_audio.py`
 
@@ -546,11 +627,98 @@ print('top-1        ', same.mean())
 print('top-1 或近邻 ', (same | near).mean())
 ```
 
-### Step 4 — 校验 + 打包：`build_dataset.py`
+### Step 4 — 逐首文本条件：`make_text_conditions.py`
+
+```bash
+$Y training/scripts/make_text_conditions.py --labels training/data/labels \
+    --index training/data/song_index.jsonl --cache training/data/text_cache
+```
+
+**为什么这一步不能省**：AR 分支学的是「给定 lyrics+style 写出 ABC / semantic token」。
+如果整库共用一句 style，模型学到的是「无论条件是什么，输出都一样」——条件通道等于白给。
+逐首条件是训练数据里**最便宜也最容易做错**的一环。
+
+**输入**：一个索引文件，把 `song_id` 映射到 NetEase 歌曲 id 和歌单分类：
+
+```jsonl
+{"song_id": "101394", "netease_id": "101394", "category": "酒吧", "playlist_name": "深夜酒吧"}
+```
+
+`song_id` 如果本身就是纯数字（下载的文件名就是 `<netease_id>.mp3`），`netease_id` 可以省略。
+索引从本地 `song_info_database/*.json`（22 万首/分类，含 `song_id`/`artist`/`album`/`category`/`playlist_name`）生成：
+
+```bash
+$Y -c "
+import json,glob
+with open('training/data/song_index.jsonl','w') as out:
+    for path in glob.glob('/ssd/music/song_info_database/*.json'):
+        for it in json.load(open(path)):
+            out.write(json.dumps(it, ensure_ascii=False)+'\n')
+"
+```
+
+**lyrics 怎么来的**：网易云的歌词接口公开、不需要登录：
+
+```
+GET https://music.163.com/api/song/lyric?id=<netease_id>&lv=1&kv=1&tv=-1
+```
+
+返回的 LRC 带逐行时间戳，脚本据此产出三样东西：
+
+| 字段 | 内容 |
+|---|---|
+| `lyrics` | 纯歌词文本，一行一句 |
+| `lyric_lines` | 逐行时间戳 + **25 Hz 帧号**（`frame_start` / `frame_end`） |
+| `meta.lyrics_source` | `netease_lrc` / `none`（纯音乐）/ `failed` / `offline_uncached` |
+
+> `lyric_lines` 会按**这首录音的实际帧数**截断——LRC 是整首歌的，
+> 而你的音频可能只是片段，超出音频长度的行会被丢掉，边界行的 `frame_end` 会被夹住。
+> 这样歌词文本和时间轴描述的是同一件事，也不会有帧号指向不存在的位置。
+
+清理规则：
+
+- **署名行剔除**（`作词 : 姚若龙` 这种）——那是元数据，不是歌词；
+- **段落标记归一**：`(Verse 1)` → `[Verse]`，`(Chorus)` → `[Chorus]`，和 YuE2 的歌词格式一致；
+- **NBSP 归一**：LRC 里用 ` ` 填充，BPE 会当成独立 token，统一换成普通空格；
+- **无歌词的曲子** → `[instrumental]`（接口 `pureMusic=true` 的那些）。
+
+**style 怎么来的**（按顺序拼）：
+
+```
+[全局前缀 --style_prefix] + [歌单分类映射的英文标签] + [vocal / instrumental]
++ [BPM bpm] + [key X]
+```
+
+分类 → 英文标签的映射表在脚本里的 `CATEGORY_STYLE`（31 个分类），
+BPM / 调性 / 段落是从 **Step 1 已经产出的 `score.abc`** 里读的（`Q:1/4=88` → 88 bpm，`K:D` → key D），
+**不用重跑任何模型**。示例输出：
+
+```
+"style": "bar, jazzy, late night, vocal, 88 bpm, key D"
+```
+
+> ⚠️ style 里**没有**「female vocal」这种性别标签——本地没有音频 caption 模型，
+> 性别/音色只能靠人听或者另接一个 captioner。当前脚本给出的是**确定性可复现**的标签，
+> 宁可少给也别给错的。
+
+**缓存**：每个 NetEase 歌曲的响应都存进 `--cache` 目录（只留用得上的字段：
+LRC 原文 + 歌名/歌手/专辑，约 1.8 KB/首），20 万首只抓一次，
+之后加 `--offline` 可以完全离线重跑。
+
+其它开关：`--workers`（并发数，默认 8）、`--limit N`（小批量试跑）、
+`--dry_run`（只打印不落盘）、`--no_abc_signals`（不读 `score.abc` 的调速/调性）。
+
+实测输出：
+
+```
+wrote 2 text conditions -> .../labels; 2 with lyrics, 0 without NetEase data
+```
+
+### Step 5 — 校验 + 打包：`build_dataset.py`
 
 ```bash
 $Y training/scripts/build_dataset.py --labels training/data/labels \
-    --out training/data/manifest.jsonl --require-abc --strict
+    --out training/data/manifest.jsonl --require-abc --require-text --strict
 ```
 
 校验项（任何一条不过就把这首歌写进 `<out>.rejected.json`）：
@@ -558,14 +726,31 @@ $Y training/scripts/build_dataset.py --labels training/data/labels \
 1. `len(semantic) == latent_frames` —— **最重要的一条**，差一个帧 latent 位置编码就整体错位；
 2. semantic id 落在 `[0, 32768)`；
 3. ABC token id 全部 `< 151643`（不能跑进特殊 token 区）；
-4. latent 形状是 `[T,64]`。
+4. latent 形状是 `[T,64]`；
+5. `--require-text` 打开时，该首歌必须有 `text.json`，且歌词不是「取不到」
+   （`lyrics_source` 不能是 `failed` / `offline_uncached`）——否则就是「没条件」的样本。
+
+**style / lyrics 从哪来**：`labels/<song_id>/text.json`（Step 4 写的）优先。
+`--style` / `--lyrics` 现在只是**兜底**，只对没有 `text.json` 的歌生效——
+这样整库共用一句 style 的老坑就不存在了。manifest 里多一列 `text_source`
+（`text.json` 或 `fallback`），用它统计有多少歌真的带上了逐首条件：
+
+```bash
+$Y -c "
+import json,collections
+c=collections.Counter(json.loads(l)['text_source'] for l in open('training/data/manifest.jsonl'))
+print(c)
+"
+```
 
 产出的 manifest 每行包含：
 
 | 字段 | 说明 |
 |---|---|
 | `song_id` / `source_path` / `lossless` / `seconds` | 来自 `meta.json` |
-| `style` / `lyrics` | 文本条件（真实数据应该逐首不同，脚本默认全库同一个，用 `--style`/`--lyrics` 覆盖） |
+| `style` / `lyrics` | 文本条件，来自该首歌的 `text.json`（逐首不同） |
+| `text_source` | `text.json` 还是 `fallback`（没跑 Step 4 的歌） |
+| `lyrics_source` | 歌词来源：`netease_lrc` / `none`（纯音乐）/ `failed` / `offline_uncached` |
 | `abc` / `abc_ids` | ABC 原文与 token 序列 |
 | `prefix_off` | `cot="off"` 的前缀（= score dropout 的形式） |
 | `prefix_melody` | `cot="melody"` 的前缀（含 ABC） |
@@ -636,6 +821,10 @@ print(len(np.load(r['semantic'])), np.load(r['latent']).shape[0], r['frames'])
 | SheetSage2 离线跑但 MERT-v2 revision 不在缓存 | `LocalEntryNotFoundError` | 首次跑联网拉 `d8ba1c74...`，之后加 `--local-files-only` |
 | 用 Python 3.12 建 `.venv-sheetsage2` | numpy 1.24.3 装不上 | 必须 Python 3.11 |
 | 三个脚本用同一个解释器 | 依赖冲突 | ABC 用 `.venv-sheetsage2`，其余用 conda `yue2` |
+| **整库共用一句 `--style`** | 条件通道等于白给，模型学成无条件生成 | 跑 Step 4 生成逐首 `text.json`，用 `--require-text` 兜底 |
+| LRC 里的「作词 : 某某」进了歌词 | 模型开始唱词作者的名字 | `make_text_conditions.py` 已剔除署名行 |
+| LRC 里的 NBSP（` `）没归一 | BPE 把每个空格当独立 token | 脚本已替换成普通空格 |
+| 用 `mel L1` 评估 head 质量 | 和听感不相关，结论会错 | 看 **LTAS dB**（见 §9） |
 
 ### 7.3 帧率速查
 
@@ -658,20 +847,11 @@ print(len(np.load(r['semantic'])), np.load(r['latent']).shape[0], r['frames'])
 
 完整论证在 `plan.md` §3.3，这里给结论和"为什么"。
 
-| 路线 | 一句话说清 | semantic token 来源 | 对齐质量 | 成本 |
-|---|---|---|---|---|
-| **A. 自产** | **让 YuE2 自己写歌**，把它写的过程和结果存下来当语料 | **模型自己产的，100 % 对齐** | ⭐⭐⭐⭐⭐ | 每首 2–5 min GPU |
-| **B. 社区 head** | 用本文档的 4 个脚本处理**真实录音** | 社区 head，带噪但**同 id 空间** | ⭐⭐⭐⭐ | 一次前向，很便宜 |
-| **C. 自训 tokenizer** | 自己从零训一个"音频→编号"的模型 | 自己训 | ⭐⭐⭐⭐⭐（上限） | 论文级，**不建议** |
-
-**路线 A 具体怎么做**：跑一遍完整的 YuE2 推理，把中间产物全存下来：
-
-```
-plan → generate_semantic → synthesize → decode
-落盘：{style, lyrics, abc, semantic.npy, latent.npy, audio.flac}
-```
-
-因为这歌是模型自己生成的，它的 semantic token **天然就是官方口径**——不是"接近"，是"一模一样"。
+| 路线 | 一句话说清 | semantic token 来源 | 对齐质量 | 成本 | 什么时候做 |
+|---|---|---|---|---|---|
+| **A. 自产** | **让 YuE2 自己写歌**，把它写的过程和结果存下来当语料 | **模型自己产的，100 % 对齐** | ⭐⭐⭐⭐⭐ | 每首 2–5 min GPU | 现在就要做，语料不够会卡住 AR |
+| **B. 社区 head** | 用本文档的 6 个脚本处理**真实录音** | 社区 head，带噪但**同 id 空间** | ⭐⭐⭐⭐ | 一次前向，很便宜 | 现在就要做，**这是你手里 20 万首的用法** |
+| **C. 自训 tokenizer** | 自己从零训一个"音频→编号"的模型 | 自己训 | ⭐⭐⭐⭐⭐（上限） | 论文级，**不建议** | 先别碰，见下面 |
 
 **A 和 B 互补，不是二选一**：
 
@@ -695,9 +875,100 @@ $Y scripts/infer_yue2.py --style "mandarin pop, female vocal" \
 # 或 --plan_only 只出乐谱
 ```
 
+### 8.1 优先级：先别急着 mint 20 万
+
+数据量**不是**当前最大的杠杆（§3.5 的 scaling 曲线给了证据）。按性价比排：
+
+| 优先级 | 做什么 | 为什么 |
+|---|---|---|
+| ⭐⭐ | **先把 B 路线的标签做完**（本文档六步） | 20 万首真实录音已经躺在硬盘上，标签一次做完可以反复用 |
+| ⭐⭐ | **真实音频联合训练扩容** | 社区只有 128 首真实歌，你有几万首——**这条社区没做过**，是最大的量级差距 |
+| ⭐⭐ | **改 head 的输入表征** | 社区存了 MERT 的 4 层特征却只用第 20 层；多层拼接 / 加 VAE latent，几乎零成本 |
+| ⭐ | **序列级解码（Viterbi）** | 现在是逐帧 argmax，直接针对那 9.3 % 的 token 重复率，社区没人做过 |
+| ⭐ | **代理 codebook 空间** | 把「32768 路分类」变成「回归 + 最近邻匹配」，病态分类 → 良条件回归 |
+| ⚪ | **mint 20 万** | 只值 +5 个点 top-1，且撞的是信息论天花板（§3.5） |
+
+> **判定实验（半天 GPU）**：在现有 14,547 首上跑受控三组（2,000 / 5,000 / 14,547），
+> 看 `minted_top1`、`top-1-or-neighbour` 和 **held-out 真实音频 NAR loss** 三条曲线什么时候平。
+> **如果 top-1 还在涨但真实音频 loss 已经平了 → 继续加 minted 数据是纯浪费。**
+> 详细计划见 [`RESEARCH_NOTES.md`](./RESEARCH_NOTES.md) §4.1。
+
 ---
 
-## 9. 社区训练仓库（plan.md 里那些有价值的 repo）
+## 9. 拿到标签之后：三条下游训练路线
+
+这份文档负责「标签对不对」，这一节负责「标签拿到之后能训什么、该看哪个指标」。
+
+### 9.1 三条路线
+
+| 组件 | 能不能训 | 社区的做法 | 关键超参 |
+|---|---|---|---|
+| **semantic head** | ✅ 这就是它本身 | `train_v2.py` / `joint_v6.py` | 8 层 Transformer，d=512，heads=8，ffn=2048，WIN=512 帧，dropout 0.1，norm_first，gelu；ALPHA=0.25，TAU=0.05 |
+| **NAR 分支** | ✅ LoRA | `nar_lora_joint_v9` | rank-32，作用于 `nar_self_attn.{q,k,v,o}_proj` + `nar_mlp.{gate,up,down}_proj`（28 层）+ **`vae2llm`/`llm2vae` 全量替换**（不是 LoRA delta） |
+| **AR 分支** | ✅ LoRA | `ar_lora_cursor.py` | rank-64，lr 1e-4，真实歌手:minted = 0.5，lyric-cursor 权重 0.08，**≤1500 步**（选 800） |
+| **VAE** | ⚠️ 不建议 | 用 `Mothersuperior/YuE2-Vae-merge-0.666` | YuE2-Vae×0.666 + YuE2-Vae-legacy×0.334 的权重合并 |
+
+**head 的训练目标（容易看漏）**：
+
+```python
+# joint.py:59
+def soft_ce(lg, y):
+    return ((1-ALPHA)*(-logp.gather(1,y[:,None])[:,0])         # 0.75 → 精确命中
+          + ALPHA*(-(logp.gather(1,NB[y])*NW[y]).sum(1))).mean(1) # 0.25 → 16 个近邻，按 cos 软化
+```
+
+`NB` = `sem_nbr_idx.npy`（32768×16 最近邻 id），`NW` = `softmax(sem_nbr_cos.npy / 0.05)`。
+
+**含义：训练时模型被明确要求把 25 % 的概率质量放到近邻上 → top-1 系统性低估 head 质量。
+追 top-1 是追一个和训练目标不一致的数字。** 看 `top-1-or-neighbour` 更诚实。
+
+### 9.2 评测指标：追 LTAS，不是 mel L1
+
+| 指标 | 优先级 | 说明 |
+|---|---|---|
+| **LTAS dB**（长时平均谱距离 vs 原录音） | ★★★ | **社区实测：只有它跟着听感走**，mel L1 都不跟 |
+| **held-out 真实音频 NAR loss** | ★★★ | `joint.py:evaluate()` 里现成有 |
+| **token 重复率** | ★★ | 社区实测 9.3 % → 3.0 %（v5 联合训练的效果） |
+| **top-1-or-neighbour** | ★★ | 和 soft_ce 训练目标一致，比 top-1 诚实 |
+| **冻结探针 R²**（自建） | ★★ | 训个小 NAR：(伪 token) → 真 latent，测 R²。**连续、无噪声、适合当 scaling 曲线的 y 轴** |
+
+**社区 v5→v9 的实测数据（128 首真实歌，minted 数据完全没增加）**：
+
+| pair | 音频域 loss 权重 | NAR latent loss | minted top-1 | **LTAS dB** rock/metal/bass | mel L1 dB |
+|---|---|---|---|---|---|
+| v5 | 0 | 0.981 | 18.9 % | 1.56 / 2.07 / 2.27 | 4.36 / 4.59 / 4.44 |
+| v6 | 0.3 | 0.981 | 18.8 % | 1.40 / 1.94 / 2.09 | 4.18 / 4.55 / 4.36 |
+| v7 | 1.0 | 0.984 | 18.7 % | 1.44 / **1.28** / 1.92 | 4.50 / 4.54 / 4.39 |
+| v8 | 2.0 | 0.983 | **19.0 %** | **1.28** / 1.75 / **1.84** | 4.28 / 4.49 / 4.51 |
+| v9 | 4.0 | 0.984 | 18.7 % | **1.23** / 1.49 | 1.92 | 4.29 / 4.48 / 4.44 |
+
+**latent loss 从 0.981 走到 0.984（几乎没动），但 LTAS dB 从 2.27 走到 1.92（听感明显变好）。**
+README 原话：
+
+> *"Token-choice errors (occasional out-of-tune notes) are unchanged by this loss; **that is a head-accuracy problem**."*
+> *"Mel L1 **did not follow** the listening results, **LTAS did**."*
+
+**换监督信号比加数据划算**——而这个 sweep 只用了 128 首真实歌。
+
+### 9.3 社区仓库在哪
+
+三个最关键的落点：
+
+| 资源 | 链接 | 内容 |
+|---|---|---|
+| **主仓库** | `https://huggingface.co/Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4` | head v4/v5/v8/v9、NAR LoRA v4/v5/v8/v9、全部训练脚本。**唯一公开**的可运行端到端配方 |
+| **数据集** | `https://huggingface.co/datasets/Mothersuperior/yue2-minted-corpus` | 4,732 首（正则包）/ 完整语料 14,547 首 |
+| **独立替代配方** | `https://github.com/filliptm/ComfyUI-FL-YuE2/blob/main/docs/TRAINING.md` | "Joint Score" 配方（rank-32，lr 1e-4，KL 权重 0.2，score dropout 0.5），含在真实录音上训 NAR LoRA 的实验分支。**独立开发，可绕开硬编码路径** |
+
+⚠️ 上游仓库已删除 `/finetune` 和 `/finetune_data` → 官方现在完全没有训练代码。
+⚠️ 社区的 `joint_v6.py` 是**历史脚本**，README 明确说没适配 `ckpt_io`、路径硬编码在 `/workspace/...`、
+发布时**没重跑验证过**——用之前要自己修路径并复现。
+
+更多仓库见 §10，完整调研记录见 [`RESEARCH_NOTES.md`](./RESEARCH_NOTES.md) §3。
+
+---
+
+## 10. 社区训练仓库（plan.md 里那些有价值的 repo）
 
 | 资产 | 位置 | 用途 |
 |---|---|---|
@@ -715,7 +986,7 @@ $Y scripts/infer_yue2.py --style "mandarin pop, female vocal" \
 
 ---
 
-## 10. 脚本索引
+## 11. 脚本索引
 
 | 脚本 | 作用 | 环境 | 幂等？ |
 |---|---|---|---|
@@ -724,14 +995,15 @@ $Y scripts/infer_yue2.py --style "mandarin pop, female vocal" \
 | `scripts/make_abc.py` | SheetSage2 → `score.abc` | **`.venv-sheetsage2`** | 是（`score.abc` 存在则跳过） |
 | `scripts/make_latents.py` | VAE encoder → `latent.npy` | conda `yue2` | 是（`latent.npy` 存在则跳过） |
 | `scripts/make_semantic.py` | MERT + 社区 head → `semantic.npy` | conda `yue2` | 是（`semantic.npy` 存在则跳过） |
+| `scripts/make_text_conditions.py` | NetEase LRC + `score.abc` → 逐首 `text.json` | conda `yue2` | 是（`--cache` 命中不联网） |
 | `scripts/build_dataset.py` | 校验 + 打包 → `manifest.jsonl` | conda `yue2` | 是 |
 
-所有脚本都支持 `--limit N` 做小批量试跑（`make_abc` / `make_latents` / `make_semantic`），
+所有脚本都支持 `--limit N` 做小批量试跑（`make_abc` / `make_latents` / `make_semantic` / `make_text_conditions`），
 单首失败不会中断整批（失败原因写 `*_error.json`）。
 
 ---
 
-## 11. 快速验证（复制粘贴版）
+## 12. 快速验证（复制粘贴版）
 
 ```bash
 S=/home/luke/distributed_machine_learning/YuE
@@ -743,6 +1015,7 @@ $Y $S/training/scripts/prepare_audio.py --src /tmp/lab_test/src --out $L
 $S2 $S/training/scripts/make_abc.py --labels $L --task melody
 $Y $S/training/scripts/make_latents.py --labels $L --device cuda
 $Y $S/training/scripts/make_semantic.py --labels $L --device cuda
+$Y $S/training/scripts/make_text_conditions.py --labels $L --cache /tmp/text_cache
 $Y $S/training/scripts/build_dataset.py --labels $L --out $S/training/data/manifest.jsonl --require-abc
 ```
 
@@ -753,11 +1026,13 @@ indexed 1 songs (0 lossy) into .../labels; skipped 0
 demo_song: score.abc (1261 chars)
 demo_song: latent (3888, 64) (155.5s)
 demo_song: semantic (3888,) (155.5s)
+wrote 1 text conditions -> .../labels; 1 with lyrics, 0 without NetEase data
 accepted 1 songs -> .../manifest.jsonl; rejected 0
 ```
 
 > 注意 `score.abc` 那行 —— `make_abc.py` 跑在 `.venv-sheetsage2` 里，
-> `make_latents.py` / `make_semantic.py` 跑在 conda `yue2` 里，**不要用同一个解释器跑全部**。
+> `make_latents.py` / `make_semantic.py` / `make_text_conditions.py` 跑在 conda `yue2` 里，
+> **不要用同一个解释器跑全部**。
 
 跑的过程中会看到两条无害的 warning，可以忽略：
 
@@ -769,7 +1044,7 @@ FutureWarning: `torch.nn.utils.weight_norm` is deprecated ...   # MERT remote co
 
 ---
 
-## 12. 相关文件索引
+## 13. 相关文件索引
 
 | 主题 | 位置 |
 |---|---|
@@ -781,3 +1056,5 @@ FutureWarning: `torch.nn.utils.weight_norm` is deprecated ...   # MERT remote co
 | 训练↔推理对齐 15 条清单 | `plan.md` §4 |
 | 路线 A/B/C 与社区资产 | `plan.md` §3.3–3.5 |
 | 联合前向 / loss / 数据管线设计 | `plan.md` §5.2–5.5 |
+| 研究结论 / scaling 曲线 / 下一步计划 | [`RESEARCH_NOTES.md`](./RESEARCH_NOTES.md) |
+| 社区 tokenizer head 到底做了啥（入门讲解） | [`community_tutorial.md`](./community_tutorial.md) |
