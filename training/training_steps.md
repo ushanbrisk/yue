@@ -11,6 +11,36 @@
 
 ---
 
+## 目录
+
+> 行号是 2026-12-13 插入时的位置，之后再编辑会漂移；以标题为准（`grep -n "^## " training_steps.md`）。
+
+```
+0    一页速览                      :44    四条路线对比 + 核心结论
+1    社区版给了什么                :65    1.1 权重 / 1.2 十六个脚本 / 1.3 外部依赖
+2    本机现实约束                  :114   2.1 硬件 / 2.2 磁盘 / 2.3 语料裁剪
+3    Step 0 环境                   :164   3.1 装 scipy+demucs（钉版本）/ 3.2 验收 / 3.3 ffmpeg / 3.4 GPU
+4    Step 1 目录骨架 + 路径补丁     :277
+5    Step 2 下载社区权重            :344   权重，不是数据集
+6    路线 A 推理（不训练）          :382   6.1 输入 / 6.2 prep_real / 6.3 token / 6.4 回环 / 6.5 验收
+7    路线 B head + NAR LoRA        :635   复现社区 v6–v9 的主战场
+     7.1 下载 minted 语料           :640   数据下载命令在 :662，软链整理在 :682
+     7.2 算 MERT 特征 feats/        :701
+     7.3 joint.py                   :741
+     7.4 joint_v6.py（三个坑）       :777
+8    路线 C 艺术家 AR LoRA         :884   8.1 输入 / 8.2 cursor_prep / 8.3 ar_prep / 8.4 训练 / 8.5 ladder / 8.6 生成
+9    路线 D 从零重训 head           :1063
+10   接回我们自己的 training/ 流水线 :1123
+11   社区 vs 我们（三个可改进点）    :1153
+12   故障排查表（15 条）            :1187
+13   验收清单                       :1209
+附录 A 命令速查                     :1245
+附录 B 关键超参                     :1295
+附录 C 本地核对记录                  :1316
+```
+
+---
+
 ## 0. 一页速览
 
 社区版交付了两样**权重** + 五样**脚本**。对应三条复现路线：
@@ -18,7 +48,7 @@
 | 路线 | 目标 | 需要社区权重 | 需要训练 | 磁盘 | 大概 GPU 时间 |
 |---|---|---|---|---|---|
 | **A** | 把自己的录音变成 semantic token（以及回环渲染） | `tokenizer_head_joint_v9` | 否 | < 2 GB | 分钟级 |
-| **B** | 把 head / NAR LoRA 适配到自己的音频风格 | `tokenizer_head_v9` + `nar_lora_joint_v9` | 是（joint） | 5.3 GB ↑ | 3,000 步 ≈ 数小时 |
+| **B** | 把 head / NAR LoRA 适配到自己的音频风格 | `tokenizer_head_v9` + `nar_lora_joint_v9` | 是（joint） | 5.3 GB + 31 MB × N ↑（`audio.flac` 必下） | 3,000 步 ≈ 数小时 |
 | **C** | 给一个艺术家做 AR LoRA（文本 → 该艺术家的歌） | `nar_lora_joint_v4/v9` | 是（AR LoRA） | 1 GB ↑ | 1,600 步 ≈ 数小时 |
 | **D** | 从零重训 head（社区版最贵的一步） | 无（自己训） | 是 | 20 GB ↑ | 数天 |
 
@@ -27,7 +57,7 @@
 **核心结论先说**：
 
 1. 路线 A **不需要训练**，用我们自己的 `training/scripts/make_semantic.py` 就等价实现了（它就是 head 的推理路径），10 分钟能验收。
-2. 路线 B/C 需要 **minted 正则化数据**。社区 README 说要下 100 MB 的 regularizer pack，但**代码里 `ar_prep.py` 读的是完整的 minted 语料目录**（见 §7.3 的说明）。完整语料 155 GB，本机 `/ssd` 只剩 147 GB —— **下不下全量，要按路线裁剪**（§2.3）。
+2. 路线 B/C 需要 **minted 正则化数据**。社区 README 说要下 100 MB 的 regularizer pack，但**代码里 `ar_prep.py` 读的是完整的 minted 语料目录**（见 §7.3 的说明）。完整语料 155 GB，`/ssd` 只剩 147 GB 放不下 —— **所以数据集统一下到 `/M101/dataset/yue2-minted-corpus`**（`/M101` 剩 277 GB，全量也放得下）；按路线裁剪仍然值得做，但省的是下载时间而不是空间（§2.3）。
 3. 社区的 `joint_v6.py` 有三处「静默失败」陷阱（音频损失无声消失、held-out 名字写死、head 权重格式），不先读 §12 就会白跑几小时。
 
 ---
@@ -77,7 +107,7 @@
 - `m-a-p/YuE2-3B`（6.8 GB，本机 ✅）
 - `m-a-p/YuE2-Vae`（507 MB，本机 ✅）
 - `m-a-p/MERT-v2-FullSong`（2.4 GB，本机 ✅）
-- `Mothersuperior/yue2-minted-corpus`（数据集，155 GB / 4,720 首，**本机没有**）
+- `Mothersuperior/yue2-minted-corpus`（数据集，155 GB / 4,720 首，**本机没有** → 下到 `/M101/dataset/yue2-minted-corpus`）
 
 ---
 
@@ -93,19 +123,20 @@
 | Python | conda env `yue2` @ `/home/luke/miniconda3/envs/yue2` | torch 2.10.0+cu128 / torchaudio 2.10.0+cu128 / transformers 4.57.6 / safetensors 0.7.0 |
 | `yue2` 包 | `/home/luke/distributed_machine_learning/YuE/src/yue2`（editable 安装） | 社区脚本 `import yue2.*` 直接可用 |
 
-### 2.2 磁盘（**这是最大的约束**）
+### 2.2 磁盘
 
 ```
-/ssd   1.9T   已用 92%   剩 147 GB   ← HF 缓存在这里（/ssd/.cache/huggingface）
-/      916G   已用 98%   剩  18 GB   ← /home 也在这一块，不够放工作区
+/ssd    1.9T   已用 92%   剩 147 GB   ← HF 模型缓存在这里（/ssd/.cache/huggingface）+ 工作区
+/       916G   已用 98%   剩  18 GB   ← /home 也在这一块，不够放工作区
+/M101   458G   已用 37%   剩 277 GB   ← **数据集下载放这里**（/M101/dataset）
 ```
 
 所以：
 
 - ❌ 不能把工作区放 `/home`
-- ❌ **不能下完整的 minted 语料（155 GB > 147 GB）**
-- ✅ 工作区放 `/ssd/work/`
-- ✅ minted 语料按路线裁剪（§2.3）
+- ✅ **数据集（minted 语料）统一下到 `/M101/dataset/yue2-minted-corpus`** —— 277 GB 可用，全量 155 GB 也放得下
+- ✅ 工作区（训练产物、`feats/`、`gen/`）仍放 `/ssd/work/`；模型权重继续用 `/ssd` 上已有的 HF 缓存，**不搬**
+- ✅ minted 语料仍建议按路线裁剪（§2.3），但现在省的是**下载时间**，不是空间
 
 ### 2.3 minted 语料裁剪方案
 
@@ -113,7 +144,7 @@
 
 | 内容 | 体积 | 谁需要 |
 |---|---:|---|
-| `audio.flac` | **149.3 GB** | 只有 `extract_full.py` 需要（算 MERT 特征） |
+| `audio.flac` | **149.3 GB** | 只有 `extract_full.py` **直接**读它（算 MERT 特征 → `feats/<pid>.npy`）。但 `feats/` 是**所有训练脚本列 minted 曲目清单的依据**（`joint.py:55` / `joint_v6.py:55` / `nar_lora.py:63` / `teacher_train.py:34` / `train_v2.py:13` 都是 `glob(f"{W}/feats/*.npy")`）→ **路线 B 实际必须下** |
 | `latent.npy` | 5.14 GB | `joint.py` / `joint_v6.py` / `nar_lora.py` |
 | `semantic.npy` | 0.08 GB | 全部 |
 | `prefix.npy` / `abc_tokens.npy` / `score.abc` | 0.09 GB | 我们自己的流程 |
@@ -124,39 +155,95 @@
 | 路线 | 必须下 | 体积 |
 |---|---|---|
 | A（推理） | 什么都不要 | 0 |
-| B（joint，head 已训好，只做 LoRA） | `semantic.npy` + `latent.npy` + `request.json` + `item.json` | **5.3 GB** |
-| B'（joint，要重训 head） | 上面 + 一定数量的 `audio.flac` | 5.3 GB + 31 MB × N |
-| C（AR LoRA） | `semantic.npy` + `request.json` + `item.json` | **0.1 GB** |
-| D（从零训 head） | 全部 | 155 GB（装不下 → 见 §9 的本地自建方案） |
+| B（joint，head + NAR LoRA） | `semantic.npy` + `latent.npy` + `request.json` + `item.json` **+ `audio.flac`** | 5.3 GB + 31 MB × N |
+| C（AR LoRA） | `semantic.npy` + `request.json` + `item.json`（**不要** `audio.flac` / `latent.npy`） | **0.1 GB** |
+| D（从零训 head） | 全部 | 155 GB（`/M101` 放得下；也可以完全不下，见 §9.2 的本地自建方案） |
 
 ---
 
 ## 3. Step 0 — 环境
 
-### 3.1 补依赖
+### 3.1 补依赖（**必须钉版本，不许裸装**）
 
 `yue2` 环境缺两个东西，都是社区脚本直接 `import` 的：
 
+- `scipy`：`prep_real.py:4`、`cursor_prep.py:4`、`extract_full.py:3` 都要 `from scipy.signal import resample_poly`（全仓库就这一个 API）
+- `demucs`：`cursor_prep.py:21` 用它分离人声（`python -m demucs --two-stems=vocals -n htdemucs -o …`）
+
+**社区没有给版本号**：`README.md:44-46` 的 Requirements 只写了「Python 3.12 + torch 2.10 + cu128 + torchaudio 2.10 + transformers, soundfile, scipy, safetensors, demucs」，
+`joint_v6_README.md:38-41` 也只说「older `yue2-infer` runtime」，两处都**没有 scipy / demucs 的版本**。所以版本必须我们自己按现有环境定。
+
+#### 3.1.1 先看现有环境（装之前留底）
+
 ```bash
 export PY=/home/luke/miniconda3/envs/yue2/bin/python
-$PY -m pip install scipy demucs
+$PY -m pip freeze > /ssd/work/yue2-pip-freeze-before.txt
+$PY -m pip list | grep -Ei "^(torch|torchaudio|numpy|scipy|demucs|transformers|safetensors|soundfile|pyyaml|tqdm|huggingface)"
 ```
 
-- `scipy`：`prep_real.py`、`cursor_prep.py`、`extract_full.py` 都要 `from scipy.signal import resample_poly`
-- `demucs`：`cursor_prep.py` 用它分离人声（`--two-stems=vocals`）
+本机现状（2026-12-13 实测）：
 
-**装完必须确认 torch 没被降级**（demucs 会拉 `dora-search` / `einops` / `julius` / `lameenc` / `openunmix`）：
+| 包 | 现有版本 | 备注 |
+|---|---|---|
+| Python | 3.12.16 | |
+| torch / torchaudio | 2.10.0+cu128 / 2.10.0+cu128 | **不能动** |
+| numpy | 2.2.6 | **不能动** |
+| transformers / safetensors / soundfile | 4.57.6 / 0.7.0 / 0.13.1 | |
+| huggingface_hub / PyYAML / tqdm | 0.36.2 / 6.0.3 / 4.70.1 | demucs 4.1.0 也要这三个，已满足 |
+| scipy / demucs / einops / julius / lameenc / sphn | — | **全缺** |
+
+#### 3.1.2 定版本（依据）
+
+| 装什么 | 钉的版本 | 为什么是它 |
+|---|---|---|
+| `scipy` | **1.18.1** | 要求 `numpy>=2.0,<2.8`（现有 2.2.6 ✓）+ `Python>=3.12`（现有 3.12.16 ✓）。用到的只有 `scipy.signal.resample_poly`，1.18 仍在 |
+| `demucs` | **4.1.0** | 2026-07 发布。linux 侧只要求 `torch>=2.1`（**无上限**，现有 2.10.0+cu128 ✓）+ `Python>=3.10` ✓；**不再依赖 `openunmix` / `dora-search`**，也不 import torchaudio（改用 `sphn` 读写）→ 碰不到 torchaudio 2.10 |
+| `einops` | 0.8.2 | demucs 4.1.0 的依赖，纯 py3 wheel |
+| `julius` | 0.2.8 | demucs 要求 `>=0.2.3`；它自己只要求 `torch>=1.13` ✓ |
+| `lameenc` | 1.9.0 | demucs 要求 `>=1.2`；有 cp312 manylinux wheel，**不用本地编译** |
+| `sphn` | 0.2.1 | demucs 4.1.0 新增的音频读写依赖；有 cp312 manylinux wheel |
+
+> **不要用 `demucs==4.0.1`**（2023 年的旧版）：它硬依赖 `openunmix` + `dora-search`（会顺带拖一堆包），而且音频读写走 `torchaudio.info/load/save` —— torchaudio 2.10 **已经没有 `info` 了**（实测 `hasattr(torchaudio,'info') == False`），装上也跑不起来。
+>
+> **不要写 `pip install scipy demucs`**：不带版本号时 pip 取最新版并按最新解析传递依赖；只要某个依赖要求更高/更低的 `torch` / `numpy`，pip 就会**直接覆盖已有包**（最典型的事故是 `torch 2.10.0+cu128` 被换成 PyPI 的 CPU 版）。所以下面每一条都带 `==`。
+
+#### 3.1.3 先干跑，确认不动已有包
 
 ```bash
-$PY -c "import torch, torchaudio, scipy, demucs; print(torch.__version__, torchaudio.__version__, scipy.__version__)"
+$PY -m pip install --dry-run scipy==1.18.1 demucs==4.1.0 \
+    einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
 ```
 
-期望：`2.10.0+cu128 2.10.0+cu128 1.x.x`。若 torch 变成 2.8 之类，改用：
+本机实测（2026-12-13）最后一行：
+
+```
+Would install demucs-4.1.0 einops-0.8.2 julius-0.2.8 lameenc-1.9.0 scipy-1.18.1 sphn-0.2.1
+```
+
+**只有这 6 个**，torch / torchaudio / numpy / transformers 全是 `already satisfied`。
+如果 `Would install` 里出现 `torch` / `torchaudio` / `numpy` / `transformers` / `tokenizers`，**停下来别装**，回 §3.1.1 重新挑版本。
+
+#### 3.1.4 真装 + 验收
 
 ```bash
-$PY -m pip install --no-deps demucs
-$PY -m pip install dora-search einops julius lameenc openunmix pyyaml tqdm
+$PY -m pip install scipy==1.18.1 demucs==4.1.0 \
+    einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
+
+$PY -m pip freeze > /ssd/work/yue2-pip-freeze-after.txt
+diff /ssd/work/yue2-pip-freeze-before.txt /ssd/work/yue2-pip-freeze-after.txt   # 只应多出上面 6 个包
+
+$PY -c "import torch, torchaudio, numpy, scipy, demucs; print(torch.__version__, torchaudio.__version__, numpy.__version__, scipy.__version__, demucs.__version__)"
 ```
+
+期望：`2.10.0+cu128 2.10.0+cu128 2.2.6 1.18.1 4.1.0`。
+
+万一还是把已有包动了（或者想完全手动控制依赖），用 `--no-deps` + 逐个钉：
+
+```bash
+$PY -m pip install --no-deps scipy==1.18.1 demucs==4.1.0 einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
+```
+
+4.1.0 的运行期依赖只有 `einops` / `julius` / `lameenc` / `sphn` / `numpy` / `torch` / `pyyaml` / `tqdm` / `safetensors` / `huggingface-hub`，后 6 个环境里已有；**不需要** `openunmix` / `dora-search`，那是 4.0.1 的依赖。
 
 ### 3.2 验收
 
@@ -565,48 +652,61 @@ $WS/yue2-corpus/tracks/<pid>/request.json   {style, lyrics, seed}
 $WS/tok/full/feats/<pid>.npy                MERT 特征（4 层，index 3 = layer 20）
 ```
 
-下载（**不要 audio.flac**）：
+下载，**直接落到 `/M101/dataset/yue2-minted-corpus`**（用 `local_dir`，不经过 `/ssd` 的 HF 缓存）。
+
+> **`audio.flac` 必须一起下**（路线 B）：`feats/<pid>.npy` 只能由 `extract_full.py` 从 `audio.flac` 算出来（`extract_full.py:19`），
+> 而 `joint.py:55` / `joint_v6.py:55` 是用 `glob(f"{W}/feats/*.npy")` **列 minted 曲目清单**的，`load_m()`（`:57`）在启动时**无条件**读 `feats/<pid>.npy` + `tracks/<pid>/semantic.npy`（不管 `train_head` 是 0 还是 1），`evaluate()` 里的 `minted_top1` 也要它。
+> 不下 `audio.flac` → 没有 `feats/` → `pids` 为空 → `mbatch()` 里 `random.choice([])` 直接 `IndexError`，路线 B 起不来。
+> 只有路线 C（`ar_prep.py:36-39` 只读 `item.json` + `request.json` + `semantic.npy`）可以不下 `audio.flac` / `latent.npy`。
+
+**全量（推荐）**：`/M101` 剩 277 GB，155 GB 一次下完最省事：
 
 ```bash
 export HF_HOME=/ssd/.cache/huggingface
+export DATA=/M101/dataset/yue2-minted-corpus
 $PY - <<'EOF'
 from huggingface_hub import snapshot_download
 p = snapshot_download("Mothersuperior/yue2-minted-corpus", repo_type="dataset",
-    allow_patterns=["tracks/*/semantic.npy", "tracks/*/latent.npy",
-                    "tracks/*/request.json", "tracks/*/item.json",
-                    "tracks/*/config.json"])
+    local_dir="/M101/dataset/yue2-minted-corpus")
 print("downloaded to", p)
 EOF
 ```
 
-下完把语料**整理成目录结构**。HF 的 `snapshot_download` 把文件铺在
-`snapshots/<hash>/tracks/<pid>/…`，我们在 `$WS/yue2-corpus/tracks/<pid>/` 建一个真目录，
-里面每个文件一个软链——这样后面还能往里加 `audio.flac`，又不用复制 5.3 GB：
+> `local_dir` 模式下文件是**真文件**（不是指向 `blobs/` 的软链），所以 `/M101/dataset/yue2-minted-corpus/tracks/<pid>/…` 就是最终位置。
+> 目录里还会多一个 `.cache/huggingface/` 元数据目录（huggingface_hub 0.36 的行为），不用管它。
+
+下完把语料**整理成社区脚本要的目录结构**。我们在 `$WS/yue2-corpus/tracks/<pid>/` 建一个真目录，
+里面每个文件一个软链指向 `$DATA/tracks/<pid>/…` —— 这样既不用复制 155 GB，`extract_full.py` 又能直接 `sf.read(f"{d}/audio.flac")`：
 
 ```bash
-SRC=$(ls -d /ssd/.cache/huggingface/hub/datasets--Mothersuperior--yue2-minted-corpus/snapshots/*/ | head -1)
+SRC=/M101/dataset/yue2-minted-corpus
 mkdir -p $WS/yue2-corpus/tracks
-for d in "$SRC"tracks/*/; do
+for d in "$SRC"/tracks/*/; do
   pid=$(basename "$d")
   mkdir -p "$WS/yue2-corpus/tracks/$pid"
-  for f in semantic.npy latent.npy request.json item.json config.json; do
+  for f in audio.flac semantic.npy latent.npy request.json item.json config.json; do
     [ -e "$d$f" ] && ln -sfn "$d$f" "$WS/yue2-corpus/tracks/$pid/$f"
   done
 done
 ls $WS/yue2-corpus/tracks | wc -l          # 应该是 4720
 ```
 
-体积核对：≈ **5.3 GB**（`semantic.npy` 80 MB + `latent.npy` 5.14 GB + json 20 MB）。
+体积核对：全量 ≈ **155 GB**（`audio.flac` 149.3 GB + `latent.npy` 5.14 GB + `semantic.npy` 80 MB + json 20 MB）。
+只下 json/latent/semantic 是 5.3 GB，但那样路线 B 跑不起来（见上面的说明）。
 
-> 如果只想要一小部分（比如先跑通流程），把 `allow_patterns` 改成
-> `tracks/mf-1-0*/...` 之类的前缀，然后 `ls $WS/yue2-corpus/tracks | wc -l` 确认数量。
-> `joint_v6.py` 的 `MINTED_CAP` 默认 4,000，语料少于 4,000 首时自动按实际数量走。
+> 想先只跑通流程：给 `snapshot_download` 加 `allow_patterns`（**记得把 `audio.flac` 带上**），例如
+> `allow_patterns=["tracks/<pid 前缀>*/audio.flac", "tracks/<pid 前缀>*/semantic.npy", …]`，然后 `ls $WS/yue2-corpus/tracks | wc -l` 确认数量。
+> `joint_v6.py` 的 `MINTED_CAP` 默认 4,000，语料少于 4,000 首时自动按实际数量走；`joint.py` 没有上限，会把**全部** `feats/` 读进内存。
 
 ### 7.2 算 minted 的 MERT 特征
 
-`extract_full.py` 需要 `audio.flac`。我们**先不下 149 GB**，改用两种办法之一：
+`extract_full.py` 读 `audio.flac` 产出 `feats/<pid>.npy`（`[4,T,1024]` fp16，≈8.3 MB/首，全量 4,720 首 ≈ 39 GB，落在 `/ssd` 的 `$WS/tok/full/feats/`）。
+它是路线 B 的硬前提（见 §7.1），并且要 **scipy**（`extract_full.py:3` 的 `resample_poly` → §3.1 得先装好）+ 3090（§3.4）。
 
-**办法 A（推荐，省盘）**：只下前 N 首的音频，跑 `extract_full.py`
+- §7.1 下了**全量** → 跳过办法 A 的下载段，直接 `cd $WS/scripts && $PY extract_full.py`（4,720 首 ≈ 4 小时）
+- §7.1 只下了 N 首 → 用办法 A 补 `audio.flac`
+
+**办法 A（只下 N 首时才用）**：补下前 N 首的音频，跑 `extract_full.py`
 
 ```bash
 # 先列出要下的 pid（从已经摆好的 tracks 目录里挑）
@@ -618,13 +718,14 @@ from huggingface_hub import hf_hub_download
 WS = os.environ["WS"]
 for pid in open("/ssd/work/pids_1000.txt").read().split():
     p = hf_hub_download("Mothersuperior/yue2-minted-corpus", f"tracks/{pid}/audio.flac",
-                        repo_type="dataset")
+                        repo_type="dataset",
+                        local_dir="/M101/dataset/yue2-minted-corpus")
     link = f"{WS}/yue2-corpus/tracks/{pid}/audio.flac"
     if not os.path.exists(link):
         os.symlink(p, link)
     print("ok", pid, flush=True)
 EOF
-# 31 MB/首，1,000 首 ≈ 31 GB
+# 31 MB/首，1,000 首 ≈ 31 GB，落在 /M101，不占 /ssd
 
 cd $WS/scripts && $PY extract_full.py        # 产出 feats/<pid>.npy，4 层 [4,T,1024] fp16
 ```
@@ -1093,7 +1194,7 @@ LTAS(reference, estimate) = 10 * log10( mean_P |A_P(reference)| / mean_P |A_P(es
 | 4 | `UnpicklingError` / 权重加载报错 | `joint_v6.py` 用 `torch.load`，不吃 `.safetensors` | 用 `ckpt_io.load_ckpt` 转成 `.pt`（§7.4） |
 | 5 | `IndexError: index 3 is out of bounds` | `joint.py` / `train_v2.py` 只认 4 层特征 | 用 `extract_full.py` 的输出，或换 `joint_v6.py` |
 | 6 | `FileNotFoundError: /workspace/real/...` | 路径没打补丁 | `grep -rn "/workspace" $WS/scripts/` 查漏 |
-| 7 | `demucs: command not found` / `No module named demucs` | §3.1 没装 | `pip install demucs`，并确认 `$WS/yue2venv/bin/python` 软链指向 conda env |
+| 7 | `demucs: command not found` / `No module named demucs` | §3.1 没装 | 按 §3.1.4 钉版本装（`demucs==4.1.0` + `einops` / `julius` / `lameenc` / `sphn`），并确认 `$WS/yue2venv/bin/python` 软链指向 conda env |
 | 8 | 歌词游标 loss 一直是 `nan` | `artist/*.lyrics.txt` 和 `artist_lyrics/*.lyrics.txt` 不一致，或 BPE 把 `\n` 和歌词首字合并了 | 两个文件保持字节一致；确认 `cursor_targets()` 的自检通过 |
 | 9 | `cursor` 一直是 `nan` 但歌词没问题 | `ar_lora_cursor.py:37` 的前缀自检失败：`tok.encode(head+lyrics+"\n")` 不等于 `prefix[1:...]` | 检查歌词首尾字符、段落标签的写法 |
 | 10 | 训到 1,500 步以后开始「背歌」 | 社区原话：past ~1,500 steps the model memorises the songs | 停在 1,600 步以内，用 step-800 起步 |
@@ -1146,11 +1247,14 @@ LTAS(reference, estimate) = 10 * log10( mean_P |A_P(reference)| / mean_P |A_P(es
 ```bash
 # ---- 变量 ----
 export WS=/ssd/work/yue2-com
+export DATA=/M101/dataset/yue2-minted-corpus        # 数据集下载位置（/M101，剩 277 GB）
 export PY=/home/luke/miniconda3/envs/yue2/bin/python
 export SNAP=/ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5
 
-# ---- Step 0：环境 ----
-$PY -m pip install scipy demucs
+# ---- Step 0：环境（先 dry-run，版本必须钉死，见 §3.1）----
+$PY -m pip freeze > /ssd/work/yue2-pip-freeze-before.txt
+$PY -m pip install --dry-run scipy==1.18.1 demucs==4.1.0 einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
+$PY -m pip install scipy==1.18.1 demucs==4.1.0 einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
 
 # ---- Step 1：目录 + 补丁 ----
 mkdir -p $WS/{hf,tok/full/{feats,listen_real,gen},real/{artist,artist_lyrics,prep,stems,ar},yue2-corpus,yue2venv/bin,ComfyUI/input/train}
@@ -1218,7 +1322,9 @@ cd $WS/scripts && $PY ar_generate.py $WS/tok/full/my_lora/step-800.pt \
 | GPU | `nvidia-smi --query-gpu=name,memory.total` | 4× 3080 20 G + 1× 3090 24 G |
 | minted 语料体积 | `HfApi.repo_info(files_metadata=True)` | 4,720 首，155.0 GB（audio 149.3 / latent 5.14 / semantic 0.08） |
 | `MMS_FA` 可用性 | `torchaudio.pipelines.MMS_FA` | 可用（torch 2.10.0+cu128） |
-| `demucs` / `scipy` | import 测试 | **缺**，需装（§3.1） |
+| `demucs` / `scipy` | import 测试 + `pip install --dry-run` | **缺**；按现有 numpy 2.2.6 / torch 2.10.0+cu128 选定 scipy 1.18.1 + demucs 4.1.0（+ einops 0.8.2 / julius 0.2.8 / lameenc 1.9.0 / sphn 0.2.1），dry-run 实测只新增这 6 个包（§3.1） |
+| 社区有没有给 scipy / demucs 版本 | 读 `README.md:44-46`、`joint_v6_README.md:38-41` | **没有**，只写了包名 |
+| `/M101` 余量 | `df -h /M101` | 458 G，已用 37%，剩 277 G（数据集下这里） |
 | 近邻表一致性 | md5sum | 社区 `assets/` 与 `training/assets/` 完全一致 |
 | `make_semantic.py` 与 `ar_prep.py` 的 `predict()` | 逐行对读 | 等价 |
 | head 参数量 | `safetensors.safe_open` 统计 | 42,817,024（其中输出层 16,809,984 = 39%） |
