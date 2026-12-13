@@ -3,6 +3,7 @@
 > 这份文档只讲一件事：**怎么从原始音频（mp3/flac/wav）生成 YuE2 训练所需的标签**。
 > 训练架构、loss 设计、分布式策略见 [`plan.md`](./plan.md)；本文件是 plan.md §5.5「数据管线」的展开版。
 > 文中所有命令都已在本机跑通，脚本在 [`scripts/`](./scripts/)。
+> 想直接复现社区那套（社区 head + NAR LoRA + AR LoRA）的可执行步骤，见 [`training_steps.md`](./training_steps.md)。
 
 ---
 
@@ -1058,3 +1059,4 @@ FutureWarning: `torch.nn.utils.weight_norm` is deprecated ...   # MERT remote co
 | 联合前向 / loss / 数据管线设计 | `plan.md` §5.2–5.5 |
 | 研究结论 / scaling 曲线 / 下一步计划 | [`RESEARCH_NOTES.md`](./RESEARCH_NOTES.md) |
 | 社区 tokenizer head 到底做了啥（入门讲解） | [`community_tutorial.md`](./community_tutorial.md) |
+| 复现社区做法（可执行步骤 / 路线 A-D / 故障排查） | [`training_steps.md`](./training_steps.md) |

@@ -16,6 +16,7 @@
 | §3.6「AR 不能用社区 token」 | ✅ 已更正（见 `generate_label.md` §3.6 的更正框） |
 | 逐首 style / lyrics（`text.json`） | ✅ 已实现（`make_text_conditions.py`，网易云 LRC + `score.abc`） |
 | 社区 tokenizer head 讲解 | ✅ `training/community_tutorial.md`（对着本地快照逐行核对过） |
+| 复现社区做法的可执行步骤 | ✅ `training/training_steps.md`（路线 A–D + 磁盘/显存预算 + 15 条故障排查） |
 | 本文件 | ✅ 新建 |
 
 ---
