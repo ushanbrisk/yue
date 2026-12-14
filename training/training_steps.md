@@ -13,30 +13,30 @@
 
 ## 目录
 
-> 行号是 2026-12-13 插入时的位置，之后再编辑会漂移；以标题为准（`grep -n "^## " training_steps.md`）。
+> 行号按 2026-12-15 的版本重新核对过；之后再编辑会漂移，以标题为准（`grep -n "^## " training_steps.md`）。
 
 ```
 0    一页速览                      :44    四条路线对比 + 核心结论
 1    社区版给了什么                :65    1.1 权重 / 1.2 十六个脚本 / 1.3 外部依赖
-2    本机现实约束                  :114   2.1 硬件 / 2.2 磁盘 / 2.3 语料裁剪
-3    Step 0 环境                   :164   3.1 装 scipy+demucs（钉版本）/ 3.2 验收 / 3.3 ffmpeg / 3.4 GPU
-4    Step 1 目录骨架 + 路径补丁     :277
-5    Step 2 下载社区权重            :344   权重，不是数据集
-6    路线 A 推理（不训练）          :382   6.1 输入 / 6.2 prep_real / 6.3 token / 6.4 回环 / 6.5 验收
-7    路线 B head + NAR LoRA        :635   复现社区 v6–v9 的主战场
-     7.1 下载 minted 语料           :640   数据下载命令在 :662，软链整理在 :682
-     7.2 算 MERT 特征 feats/        :701
-     7.3 joint.py                   :741
-     7.4 joint_v6.py（三个坑）       :777
-8    路线 C 艺术家 AR LoRA         :884   8.1 输入 / 8.2 cursor_prep / 8.3 ar_prep / 8.4 训练 / 8.5 ladder / 8.6 生成
-9    路线 D 从零重训 head           :1063
-10   接回我们自己的 training/ 流水线 :1123
-11   社区 vs 我们（三个可改进点）    :1153
-12   故障排查表（15 条）            :1187
-13   验收清单                       :1209
-附录 A 命令速查                     :1245
-附录 B 关键超参                     :1295
-附录 C 本地核对记录                  :1316
+2    本机现实约束                  :114   2.1 硬件 / 2.2 磁盘（数据 /M101/dataset，工作区 /M101/yue2）/ 2.3 语料裁剪
+3    Step 0 环境                   :169   3.1 装 scipy+demucs（钉版本）/ 3.2 验收 / 3.3 ffmpeg / 3.4 GPU
+4    Step 1 目录骨架 + 路径补丁     :283   工作区 /M101/yue2
+5    Step 2 下载社区权重            :367   权重，不是数据集；新下载落 /M101/dataset/yue2-com-weights
+6    路线 A 推理（不训练）          :411   6.1 输入 / 6.2 prep_real / 6.3 token 算法 / 6.4 回环 / 6.5 验收
+7    路线 B head + NAR LoRA        :698   复现社区 v6–v9 的主战场
+     7.1 下载 minted 语料           :703   数据下载命令在 :727，软链整理在 :745
+     7.2 算 MERT 特征 feats/        :765
+     7.3 joint.py                   :805
+     7.4 joint_v6.py（三个坑）       :841
+8    路线 C 艺术家 AR LoRA         :948   8.1 输入 / 8.2 cursor_prep / 8.3 ar_prep / 8.4 训练 / 8.5 ladder / 8.6 生成
+9    路线 D 从零重训 head           :1127
+10   接回我们自己的 training/ 流水线 :1187
+11   社区 vs 我们（三个可改进点）    :1217
+12   故障排查表（15 条）            :1251
+13   验收清单                       :1273
+附录 A 命令速查                     :1309
+附录 B 关键超参                     :1364
+附录 C 本地核对记录                  :1385
 ```
 
 ---
@@ -57,7 +57,7 @@
 **核心结论先说**：
 
 1. 路线 A **不需要训练**，用我们自己的 `training/scripts/make_semantic.py` 就等价实现了（它就是 head 的推理路径），10 分钟能验收。
-2. 路线 B/C 需要 **minted 正则化数据**。社区 README 说要下 100 MB 的 regularizer pack，但**代码里 `ar_prep.py` 读的是完整的 minted 语料目录**（见 §7.3 的说明）。完整语料 155 GB，`/ssd` 只剩 147 GB 放不下 —— **所以数据集统一下到 `/M101/dataset/yue2-minted-corpus`**（`/M101` 剩 277 GB，全量也放得下）；按路线裁剪仍然值得做，但省的是下载时间而不是空间（§2.3）。
+2. 路线 B/C 需要 **minted 正则化数据**。社区 README 说要下 100 MB 的 regularizer pack，但**代码里 `ar_prep.py` 读的是完整的 minted 语料目录**（见 §7.3 的说明）。完整语料 155 GB，`/ssd` 只剩 147 GB 放不下 —— **所以数据集统一下到 `/M101/dataset/yue2-minted-corpus`**（`/M101` 剩 277 GB，全量也放得下）；按路线裁剪仍然值得做，但省的是下载时间而不是空间（§2.3）。**工作区也一并搬到 `/M101/yue2`**（含 `feats/` ≈ 39 GB 和训练产物）；`/ssd` 只保留**已有**的 HF 模型缓存，只读、不搬。
 3. 社区的 `joint_v6.py` 有三处「静默失败」陷阱（音频损失无声消失、held-out 名字写死、head 权重格式），不先读 §12 就会白跑几小时。
 
 ---
@@ -126,17 +126,22 @@
 ### 2.2 磁盘
 
 ```
-/ssd    1.9T   已用 92%   剩 147 GB   ← HF 模型缓存在这里（/ssd/.cache/huggingface）+ 工作区
+/ssd    1.9T   已用 92%   剩 147 GB   ← 已经很满；只放**已有**的 HF 模型缓存（只读），不再写任何新东西
 /       916G   已用 98%   剩  18 GB   ← /home 也在这一块，不够放工作区
-/M101   458G   已用 37%   剩 277 GB   ← **数据集下载放这里**（/M101/dataset）
+/M101   458G   已用 37%   剩 277 GB   ← **空余磁盘在这里；数据放 /M101/dataset，工作区放 /M101/yue2**
 ```
+
+（2026-12-14 用 `df -h /M101 /ssd /` 复核，数值同上。）
 
 所以：
 
 - ❌ 不能把工作区放 `/home`
-- ✅ **数据集（minted 语料）统一下到 `/M101/dataset/yue2-minted-corpus`** —— 277 GB 可用，全量 155 GB 也放得下
-- ✅ 工作区（训练产物、`feats/`、`gen/`）仍放 `/ssd/work/`；模型权重继续用 `/ssd` 上已有的 HF 缓存，**不搬**
+- ❌ **不要往 `/ssd` 写任何新东西** —— 只剩 147 GB，minted 全量 155 GB 直接写不下
+- ✅ **所有数据统一放 `/M101/dataset/`**：minted 语料 → `/M101/dataset/yue2-minted-corpus`；我们自己的 `labels/`、`netease_cache/`、自建 minted（§9.2）也放这儿
+- ✅ **工作区放 `/M101/yue2`**：工作区必然含数据（`feats/` ≈ 39 GB、训练产物、`gen/`），所以整个搬到 `/M101`，和数据集同一块盘（软链、`mv` 都是同盘操作）
+- ✅ 模型权重继续用 `/ssd` 上**已有**的 HF 缓存（`/ssd/.cache/huggingface`），**只读、不搬**；新下载一律 `HF_HOME=/M101/dataset/.cache/huggingface`
 - ✅ minted 语料仍建议按路线裁剪（§2.3），但现在省的是**下载时间**，不是空间
+- ⚠️ 预算：minted 155 GB + `feats/` 39 GB ≈ 194 GB，`/M101` 剩 277 GB，装得下，但别再往 `/M101` 堆别的大件
 
 ### 2.3 minted 语料裁剪方案
 
@@ -177,7 +182,8 @@
 
 ```bash
 export PY=/home/luke/miniconda3/envs/yue2/bin/python
-$PY -m pip freeze > /ssd/work/yue2-pip-freeze-before.txt
+mkdir -p /M101/yue2          # 工作区根（§4.1 的 WS），留底文件也放这儿
+$PY -m pip freeze > /M101/yue2/yue2-pip-freeze-before.txt
 $PY -m pip list | grep -Ei "^(torch|torchaudio|numpy|scipy|demucs|transformers|safetensors|soundfile|pyyaml|tqdm|huggingface)"
 ```
 
@@ -229,8 +235,8 @@ Would install demucs-4.1.0 einops-0.8.2 julius-0.2.8 lameenc-1.9.0 scipy-1.18.1 
 $PY -m pip install scipy==1.18.1 demucs==4.1.0 \
     einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
 
-$PY -m pip freeze > /ssd/work/yue2-pip-freeze-after.txt
-diff /ssd/work/yue2-pip-freeze-before.txt /ssd/work/yue2-pip-freeze-after.txt   # 只应多出上面 6 个包
+$PY -m pip freeze > /M101/yue2/yue2-pip-freeze-after.txt
+diff /M101/yue2/yue2-pip-freeze-before.txt /M101/yue2/yue2-pip-freeze-after.txt   # 只应多出上面 6 个包
 
 $PY -c "import torch, torchaudio, numpy, scipy, demucs; print(torch.__version__, torchaudio.__version__, numpy.__version__, scipy.__version__, demucs.__version__)"
 ```
@@ -278,47 +284,61 @@ nvidia-smi --query-gpu=index,name,memory.total --format=csv
 
 社区脚本把路径写死成作者那台 pod 的布局（`/workspace/...`）。本机没有 root，**建不了 `/workspace`**，所以我们：
 
-1. 在 `/ssd/work/` 建一棵等价目录树；
+1. 在 `/M101/yue2` 建一棵等价目录树（工作区含数据，所以整个放 `/M101`）；
 2. 把脚本里的 `/workspace` 字面量统一替换成我们的根目录。
 
 ### 4.1 目录清单
 
 ```bash
-export WS=/ssd/work/yue2-com
-mkdir -p $WS/{hf,tok/full/{feats,listen_real,gen},real/{artist,artist_lyrics,prep,stems,ar},yue2-corpus,yue2venv/bin,ComfyUI/input/train}
+mkdir -p /M101/yue2/{hf,tok/full/{feats,listen_real,gen},real/{artist,artist_lyrics,prep,stems,ar},yue2-corpus,yue2venv/bin,ComfyUI/input/train}
 ```
 
 各目录的用途（对照社区脚本里的常量）：
 
 | 路径 | 谁在读 | 内容 |
 |---|---|---|
-| `$WS/hf` | 所有脚本的 `HF_HOME` | → `/ssd/.cache/huggingface` |
-| `$WS/tok/full` | `joint*.py` 的 `W` | 训练产物 + `feats/` + `sem_nbr_*.npy` + `listen_real/` + `gen/` |
-| `$WS/real/artist` | `prep_real.py` 的 `SRC`、`ar_prep.py`、`ar_generate.py` | `<name>.flac` / `<name>.txt` / `<name>.lyrics.txt` |
-| `$WS/real/artist_lyrics` | `ar_prep.py` 的 `LYD`、`cursor_prep.py` 的 `LYD` | `<name>.lyrics.txt`（**权威歌词**） |
-| `$WS/real/prep` | `prep_real.py` 的 `OUT`、其它脚本的 `RP` | `<name>/{mert.npy,lat.npy,prefix.npy,cursor_words.npy}` |
-| `$WS/real/stems` | `cursor_prep.py` 的 `ST` | Demucs 输出 `htdemucs/<name>/vocals.wav` |
-| `$WS/real/ar` | `ar_prep.py` 的输出 | `dataset.pt` |
-| `$WS/yue2-corpus/tracks` | 所有 `ROOT` | minted 语料，每首一个目录 |
-| `$WS/yue2venv/bin/python` | `cursor_prep.py:21` 硬编码 | → 我们的 conda python |
-| `$WS/ComfyUI/input/train` | `joint_v6.py` 的 `audio_path()` | 原始录音，`<tag>/<base>.flac` |
+| `/M101/yue2/hf` | 所有脚本的 `HF_HOME` | → `/ssd/.cache/huggingface`（**只读**，已有的模型缓存，不搬） |
+| `/M101/yue2/tok/full` | `joint*.py` 的 `W` | 训练产物 + `feats/`（≈39 GB）+ `sem_nbr_*.npy` + `listen_real/` + `gen/` |
+| `/M101/yue2/real/artist` | `prep_real.py` 的 `SRC`、`ar_prep.py`、`ar_generate.py` | `<name>.flac` / `<name>.txt` / `<name>.lyrics.txt` |
+| `/M101/yue2/real/artist_lyrics` | `ar_prep.py` 的 `LYD`、`cursor_prep.py` 的 `LYD` | `<name>.lyrics.txt`（**权威歌词**） |
+| `/M101/yue2/real/prep` | `prep_real.py` 的 `OUT`、其它脚本的 `RP` | `<name>/{mert.npy,lat.npy,prefix.npy,cursor_words.npy}` |
+| `/M101/yue2/real/stems` | `cursor_prep.py` 的 `ST` | Demucs 输出 `htdemucs/<name>/vocals.wav` |
+| `/M101/yue2/real/ar` | `ar_prep.py` 的输出 | `dataset.pt` |
+| `/M101/yue2/yue2-corpus/tracks` | 所有 `ROOT` | **只是软链层**，每首一个目录，里面每个文件软链到 `/M101/dataset/yue2-minted-corpus/tracks/<pid>/…`（§7.1）。真数据不在工作区里 |
+| `/M101/yue2/yue2venv/bin/python` | `cursor_prep.py:21` 硬编码 | → 我们的 conda python |
+| `/M101/yue2/ComfyUI/input/train` | `joint_v6.py` 的 `audio_path()` | 原始录音，`<tag>/<base>.flac` |
 
 ### 4.2 建软链
 
 ```bash
-ln -sfn /ssd/.cache/huggingface $WS/hf
-ln -sfn /home/luke/miniconda3/envs/yue2/bin/python $WS/yue2venv/bin/python
+ln -sfn /ssd/.cache/huggingface /M101/yue2/hf
+ln -sfn /home/luke/miniconda3/envs/yue2/bin/python /M101/yue2/yue2venv/bin/python
 ```
 
 软链 python 的 `sys.prefix` 会正确解析到 conda env（已实测），所以 `demucs` 能被 `-m demucs` 找到。
+
+> `/M101/yue2/hf` 指向 `/ssd` 上**已有**的模型缓存（YuE2-3B / YuE2-Vae / MERT / 社区权重仓），**只读、不搬**。
+> 任何**新下载**都要显式覆盖 `HF_HOME=/M101/dataset/.cache/huggingface`（§5、§7.1），否则会往 `/ssd` 写。
 
 ### 4.3 打路径补丁
 
 ```bash
 export SNAP=/ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5
-mkdir -p $WS/scripts && cp $SNAP/scripts/*.py $SNAP/scripts/*.sh $SNAP/scripts/*.md $WS/scripts/
-cd $WS/scripts
-sed -i "s#/workspace#$WS#g" *.py *.sh
+ls $SNAP/scripts/joint.py || echo "快照不在 → 先跑下面「补下载」"
+
+mkdir -p /M101/yue2/scripts && cp $SNAP/scripts/* /M101/yue2/scripts/   # 先建目录，再从快照拷 17 个文件
+cd /M101/yue2/scripts
+sed -i "s#/workspace#/M101/yue2#g" *.py *.sh
+```
+
+- `mkdir -p /M101/yue2/scripts` 在前，`cp` 在后，顺序没问题；拷的**源**是 `$SNAP`（社区仓库快照），不是工作区目录。
+- 本机快照**已经在**（2026-12-14 核对：`scripts/` 下 17 个文件 = 16 个脚本 + `joint_v6_release.json`；另有 `README.md`、`assets/`、`tokenizer_head_joint_v9.safetensors`），不用下载。
+
+**补下载（只有快照不在时才用）**：新下载一律落 `/M101/dataset`，不碰 `/ssd`：
+
+```bash
+HF_HOME=/M101/dataset/.cache/huggingface $PY -c "from huggingface_hub import snapshot_download; print(snapshot_download('Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4', local_dir='/M101/dataset/yue2-com-repo'))"
+export SNAP=/M101/dataset/yue2-com-repo     # 之后的 cp / 软链都从这个新位置取
 ```
 
 打完补丁后必须逐条核对这几处（它们不是简单的路径替换）：
@@ -329,99 +349,131 @@ sed -i "s#/workspace#$WS#g" *.py *.sh
 | `joint_v6.py` | `:97-101` | `audio_path()` 只认 `coheed__<name>` 和 `<tag>__<name>` | 见 §7.4，**必须改** |
 | `joint_v6.py` | `:15` | `AUX_W` 默认 0 | 永远显式导出 `AUX_W` |
 | `cursor_prep.py` | `:21` | `/workspace/yue2venv/bin/python` | `sed` 已处理，但要确认软链存在 |
-| `joint_v6.py` | `:32,35` | 用 `torch.load` 而不是 `ckpt_io.load_ckpt` | 权重要先转成 `.pt`（§6.2） |
+| `joint_v6.py` | `:32,35` | 用 `torch.load` 而不是 `ckpt_io.load_ckpt` | 权重要先转成 `.pt`（§7.4） |
 | `joint.py` / `train_v2.py` / `teacher_train.py` | `feats/{p}.npy` | **只认 4 层布局**，取 index 3 | 必须用 `extract_full.py` 的输出 |
 
 ### 4.4 验收
 
 ```bash
-grep -rn "/workspace" $WS/scripts/ || echo "OK: 没有残留的 /workspace"
-$WS/yue2venv/bin/python -c "import yue2, torch; print('yue2 from', yue2.__file__)"
+grep -rn "/workspace" /M101/yue2/scripts/*.py /M101/yue2/scripts/*.sh || echo "OK: 没有残留的 /workspace"
+/M101/yue2/yue2venv/bin/python -c "import yue2, torch; print('yue2 from', yue2.__file__)"
 ```
+
+> 只查 `*.py` / `*.sh`：`joint_v6_README.md` 和 `joint_v6_release.json` 里的 `/workspace` 是社区的说明文字和元数据，`sed` 不处理它们，
+> 也没有任何脚本读这两个文件（实测：只有它们互相引用），留着不影响运行。
 
 ---
 
 ## 5. Step 2 — 下载社区资产
 
 ```bash
-export HF_HOME=/ssd/.cache/huggingface
+export COMW=/M101/dataset/yue2-com-weights      # 新下载一律落 /M101，不碰 /ssd
+export HF_HOME=/M101/dataset/.cache/huggingface # 覆盖 §4.2 的 /ssd 缓存，下载不许写 /ssd
+mkdir -p $COMW
 $PY - <<'EOF'
 import os
 from huggingface_hub import hf_hub_download
 REPO = "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4"
-WS = os.environ["WS"]
+COMW = os.environ["COMW"]
 WANT = [
-    "tokenizer_head_joint_v9.safetensors",   # 路线 A/B 的 head
     "nar_lora_joint_v9.safetensors",         # 路线 B/C 的 NAR LoRA
     "tokenizer_head_v5_30k.safetensors",     # joint_v6 的初始化 head
     "nar_lora_joint_v4.safetensors",         # joint_v6 的初始化 NAR LoRA
-    "assets/sem_nbr_idx.npy", "assets/sem_nbr_cos.npy",
 ]
 for f in WANT:
-    p = hf_hub_download(REPO, f)
+    p = hf_hub_download(REPO, f, local_dir=COMW)
     print("ok", f, "->", p)
-    # 权重拷进 tok/full/，后面所有脚本都从那儿取
-    if f.endswith(".safetensors"):
-        dst = os.path.join(WS, "tok/full", os.path.basename(f))
-        if not os.path.exists(dst):
-            os.symlink(p, dst)
+    # 软链进 tok/full/，后面所有脚本都从那儿取
+    dst = os.path.join("/M101/yue2/tok/full", os.path.basename(f))
+    if not os.path.exists(dst):
+        os.symlink(p, dst)
 EOF
+
+# head v9 已经在 /ssd 的快照里（只读），直接软链，不重复下载
+ln -sfn $SNAP/tokenizer_head_joint_v9.safetensors /M101/yue2/tok/full/
 ```
 
 近邻表也要拷进 `tok/full/`（`joint.py:60` / `joint_v6.py:61` 从那里读）：
 
 ```bash
-cp $SNAP/assets/sem_nbr_idx.npy $SNAP/assets/sem_nbr_cos.npy $WS/tok/full/
-md5sum $WS/tok/full/sem_nbr_*.npy $SNAP/assets/sem_nbr_*.npy
+cp $SNAP/assets/sem_nbr_idx.npy $SNAP/assets/sem_nbr_cos.npy /M101/yue2/tok/full/
+md5sum /M101/yue2/tok/full/sem_nbr_*.npy $SNAP/assets/sem_nbr_*.npy
 ```
 
-**总下载量**：路线 B 需要的 4 个文件 ≈ 594 MB；路线 A 只需要 head（已在本地）。
+**总下载量**：新下 3 个权重 ≈ 431 MB，落 `/M101/dataset/yue2-com-weights`；
+`tokenizer_head_joint_v9.safetensors`（163 MB）和 `assets/sem_nbr_*.npy` 已在 `/ssd` 的快照里，**只读引用**（软链 / 拷贝），不重复下载。
+
+> `local_dir` 模式下文件是**真文件**，所以 `/M101/dataset/yue2-com-weights/<file>` 就是最终位置（目录里会多一个 `.cache/huggingface/` 元数据目录，不用管）。
+> `/ssd` 上的社区仓库快照（`$SNAP`）只当**只读源**用：脚本（§4.3）、head v9、近邻表都从那儿读，不往里写。
 
 ---
 
 ## 6. 路线 A — 推理（不训练，10 分钟验收）
 
-> 目标：把自己的录音变成 semantic token，并用社区的 head + NAR LoRA 回环渲染一版音频。
-> 这一步**不需要 minted 语料**。
+**这一节干什么**：不训练、不下任何数据集，只用社区**已经发布**的权重，把你的一段录音
+「编码成 semantic token → 再渲染回音频」（一个来回），听效果 + 量指标，验收 head 在你的音频上好不好使。
+
+```
+你的录音 ─MERT─▶ 特征 ─社区 head─▶ semantic token ─社区 NAR LoRA─▶ latent ─YuE2-Vae─▶ 音频
+└──────────── prep_real.py（§6.2）────────────┘        └──── roundtrip.py（§6.4）────┘
+```
+
+| 用到的权重 | 干什么 | 在哪（§5 已备好） |
+|---|---|---|
+| `tokenizer_head_joint_v9` | 特征 → semantic token（每 40 ms 一帧，32,768 码本） | `/M101/yue2/tok/full/`（软链自 `$SNAP`） |
+| `nar_lora_joint_v9` | token → latent（合并进 YuE2-3B 的 NAR 分支） | `/M101/yue2/tok/full/`（软链自 `$COMW`） |
+| `m-a-p/MERT-v2-FullSong` | 波形 → 特征（layer 20） | `/M101/yue2/hf` → `/ssd` 缓存 |
+| `m-a-p/YuE2-Vae` | latent → 波形 | 同上 |
+| `m-a-p/YuE2-3B` | NAR 的基座模型 | 同上 |
+
+**不需要** `/M101/dataset/yue2-minted-corpus` —— 那是路线 B/C 训练才用的，路线 A 一个字节都不下。
+路线 A 的输入只有两样：**你自己的原始录音** + 每首歌的 **style / 歌词**。
 
 ### 6.1 准备输入
 
-社区 `prep_real.py` 期望 `$WS/real/artist/` 里有：
+社区 `prep_real.py`（§6.2）只认 `/M101/yue2/real/artist/` 下每首歌三个文件：
 
 ```
-<name>.flac          原始录音
+<name>.flac          原始录音（只认 .flac）
 <name>.txt           style 描述（纯文本即可；脚本会按 "===LYRICS===" 切分并去掉 "Global Metadata:"）
 <name>.lyrics.txt    完整歌词，带 [verse]/[chorus]/[bridge] 段落标签
 ```
 
-**我们自己的流水线可以直接喂它**（`training/` 目录）：
+**只验收路线 A：手摆这三个文件就够了**，直接跳到 §6.2。
+
+下面这 4 步是**我们自己的标签管线**（`training/scripts/`），路线 A 用不上；
+它的价值是批量产出同样的 token / latent，以后走路线 B 时直接复用：
 
 ```bash
 cd /home/luke/distributed_machine_learning/YuE/training/scripts
 
-# 1) 切片 + 体检（无损优先）
-$PY prepare_audio.py --src /path/to/raw --out /ssd/work/labels
+# 1) 体检 + 建索引：不改音频，只写 <labels>/<song_id>/meta.json（源路径、时长、是否无损）
+$PY prepare_audio.py --src /path/to/raw --out /M101/dataset/labels
 
-# 2) 每首歌的 style + 歌词（NetEase LRC）
-$PY make_text_conditions.py --labels /ssd/work/labels --index /path/to/index.jsonl --cache /ssd/work/netease_cache
+# 2) style + 歌词（NetEase LRC）→ <labels>/<song_id>/text.json
+$PY make_text_conditions.py --labels /M101/dataset/labels --index /path/to/index.jsonl --cache /M101/dataset/netease_cache
 
-# 3) 社区 head 出 semantic token（这就是 head 的推理路径）
-$PY make_semantic.py --labels /ssd/work/labels
+# 3) 社区 head 出 semantic token → <labels>/<song_id>/semantic.npy
+$PY make_semantic.py --labels /M101/dataset/labels
 
-# 4) VAE latent（joint 训练要）
-$PY make_latents.py --labels /ssd/work/labels
+# 4) VAE latent（路线 B 的 joint 训练才要）→ <labels>/<song_id>/latent.npy
+$PY make_latents.py --labels /M101/dataset/labels
 ```
 
-然后把结果摆成社区格式（一个小脚本即可）：
+`/path/to/raw` 和 `/path/to/index.jsonl` 是占位符：`--src` 指向你自己的音频目录，
+`--index` 是「label 目录名 → NetEase song id」的 JSONL（查不到歌词的歌会写成 `[instrumental]`）。
+
+跑完上面 4 步，`labels/` 里是**我们自己的布局**；社区脚本不认。用下面这个一次性脚本把它摆成
+`/M101/yue2/real/artist/` 那三个文件（音频不复制，只软链；非 flac 的用 ffmpeg 转一份）：
 
 ```bash
-cat > $WS/scripts/to_community_layout.py <<'PYEOF'
+cat > /M101/yue2/scripts/to_community_layout.py <<'PYEOF'
 """把我们 training/ 的 label 目录摆成社区脚本认的布局。"""
 import json, os, shutil, subprocess, sys
 from pathlib import Path
 
 LABELS = Path(sys.argv[1])
-WS = Path(os.environ["WS"])
+WS = Path("/M101/yue2")
 
 for d in sorted(LABELS.iterdir()):
     if not (d / "meta.json").is_file():
@@ -456,8 +508,12 @@ for d in sorted(LABELS.iterdir()):
     print("staged", sid)
 PYEOF
 
-WS=$WS $PY $WS/scripts/to_community_layout.py /ssd/work/labels
+$PY /M101/yue2/scripts/to_community_layout.py /M101/dataset/labels
 ```
+
+这个脚本只做三件事：把音频变成 `/M101/yue2/real/artist/<song_id>.flac`（flac 软链，其它格式 ffmpeg 转 48 kHz 立体声）、
+把 `text.json` 的 `style` 写成 `<song_id>.txt`、把 `lyrics` 写成 `<song_id>.lyrics.txt`
+（`artist/` 和 `artist_lyrics/` 两份必须字节一致，见 §12 故障 8/9）。
 
 > **注意**：社区脚本给歌手准备的数据，文件名里带 `<tag>__<name>`（如 `coheed__05_crossing_the_frame`），
 > 这是为了 `joint_v6.py` 的 `audio_path()` 能反查原始音频（§7.4）。我们的 `prepare_audio.py` 生成的
@@ -465,14 +521,23 @@ WS=$WS $PY $WS/scripts/to_community_layout.py /ssd/work/labels
 
 ### 6.2 跑 `prep_real.py`
 
+**它做什么**：读 `/M101/yue2/real/artist/` 下每首歌的 `.flac` + `.txt` + `.lyrics.txt`，一次性算出三样东西，
+写到 `/M101/yue2/real/prep/<name>/`：
+
+| 产物 | 形状 | 干什么用 |
+|---|---|---|
+| `mert.npy` | `[T, 1024]` fp16 | MERT-v2-FullSong layer 20 特征（24 kHz mono → 25 Hz） |
+| `lat.npy` | `[T, 64]` fp32 | YuE2-Vae 编码的 latent |
+| `prefix.npy` | `[P]` int64 | style + 歌词拼出的 prompt 前缀（`token_prefixes`，cot=off） |
+
 ```bash
-cd $WS/scripts
+cd /M101/yue2/scripts
 $PY prep_real.py
 ```
 
-它会为每首歌写 `$WS/real/prep/<name>/{mert.npy, lat.npy, prefix.npy}`。
+需要 GPU（§3.4 的 3090）+ scipy（§3.1）。算过的歌会跳过（脚本看到 `prefix.npy` 已存在就 continue），中断了直接重跑。
 
-**验收**：
+**验收**：每首歌一行 + 最后一行 `PREP DONE`：
 
 ```
 <name>: frames 3888 (2.6 min) prefix 412 mert-lat frame diff 0
@@ -482,50 +547,43 @@ PREP DONE
 - `mert-lat frame diff` 必须是 **0**（MERT 帧数 == latent 帧数）。不为 0 说明重采样对不齐，后面 NAR 的位置编码会错位。
 - `frames` 应该 ≈ 时长 × 25。
 
-### 6.3 出 token（等价于社区的 `predict()`）
+### 6.3 token 是怎么算出来的（**不用单独跑**）
 
-`prep_real.py` **不产 token**，它只产 MERT 特征、VAE latent 和 prompt prefix。
-token 是下一步的事，社区在 `ar_prep.py` / `joint.py` / `joint_v6.py` 里各有一份 `predict()`，
-逻辑完全一样：
+`prep_real.py` **不产 token**，只产 §6.2 那三样。token 是在 §6.4 的 `roundtrip.py` 里现算的 ——
+社区在 `ar_prep.py` / `joint.py` / `joint_v6.py` 里各有一份 `predict()`，逻辑完全一样：
 
 ```python
-starts = list(range(0, max(1, T-WIN+1), WIN//2))   # WIN=512, stride=256
+starts = list(range(0, max(1, T-WIN+1), WIN//2))   # WIN=512，stride=256
 if starts[-1]+WIN < T: starts.append(max(0, T-WIN))
 # 每窗 argmax，然后掐掉头尾各 WIN//4=128 帧（除首尾窗外）
 ```
 
-我们的 `training/scripts/make_semantic.py:126-148` 是逐行等价的实现（已核对），
-所以 §6.1 步骤 3 产出的 `<labels>/<song_id>/semantic.npy` 就是这套 token。
+即：MERT 特征按 512 帧滑窗过 head，每窗取 argmax，重叠区掐掉头尾各 128 帧避免边界效应。
 
-两条路线产出的是**同一批 token**，只是存放位置不同：
+> 我们的 `training/scripts/make_semantic.py:126-148` 是逐行等价的实现（已核对），所以 §6.1 步骤 3 产出的
+> `<labels>/<song_id>/semantic.npy` 和 `roundtrip.py` 算出来的是**同一批 token**，只是存放位置不同。
+> 路线 A 用不上这个等价性 —— 它只在以后走路线 B 时有意义（我们管线产出的 token 能直接喂社区脚本）。
 
-| | 我们的流水线 | 社区流水线 |
-|---|---|---|
-| MERT 特征 | `make_semantic.py` 内部算 | `prep_real.py` → `prep/<name>/mert.npy` |
-| VAE latent | `make_latents.py` → `latent.npy` | `prep_real.py` → `prep/<name>/lat.npy` |
-| token | `make_semantic.py` → `semantic.npy` | `predict()`（在 `ar_prep.py` / `roundtrip.py` 里） |
-
-跑 `prep_real.py` 是为了让**社区的脚本**能直接吃（路线 B/C 需要 `prep/<name>/` 这个布局）；
-如果只走路线 A，用我们自己的三个脚本就够了，`prep_real.py` 可以跳过。
-
-**验收**：token 数量 == latent 帧数 == `mert.npy` 行数；id 范围在 `[0, 32768)`。
-
-```bash
-$PY - <<EOF
-import numpy as np, glob, os
-for d in sorted(glob.glob("$WS/real/prep/*")):
-    m = np.load(f"{d}/mert.npy"); l = np.load(f"{d}/lat.npy")
-    print(os.path.basename(d), "mert", m.shape, "lat", l.shape, "ok" if len(m)==len(l) else "MISMATCH")
-EOF
-```
+**验收**（§6.4 的 `roundtrip.py` 会打印）：token 数 == latent 帧数 == `mert.npy` 行数；id 落在 `[0, 32768)`。
 
 ### 6.4 token → 音频回环
 
-社区在 `joint.py:149-153` / `joint_v6.py:206-210` 里做这件事：NAR 采样 + VAE 解码 + 写 flac。
-下面是把这两段拼起来的完整脚本（`ar_generate.py` 的 `merge()` 逻辑照抄社区的）：
+**它做什么**：拿 §6.2 的三样东西走完右边半条链，产出能听的音频。
+
+| 步骤 | 干什么 |
+|---|---|
+| 1 | 加载 `YuE2-3B`（bf16），把 `nar_lora_joint_v9` 合并进 NAR 分支（`W += B @ A`；`vae2llm` / `llm2vae` 整体替换） |
+| 2 | 加载 head `tokenizer_head_joint_v9`，对 `mert.npy` 滑窗出 token（§6.3 的 `predict()`） |
+| 3 | 打印 `repeat` / `unique` 两个指标（§6.5 就看它们） |
+| 4 | `synthesize()` 用 NAR 把 token 渲染成 latent → `vae.decode_tiled()` 解码 → 写 48 kHz flac |
+
+输出：`/M101/yue2/tok/full/listen_real/roundtrip_<name>.flac`。
+
+这个脚本**不在社区仓库里**，是把社区的 `joint.py:149-153` / `joint_v6.py:206-210`（NAR 采样 + VAE 解码 + 写 flac）
+和 `ar_generate.py` 的 `merge()`（LoRA 合并）拼起来的：
 
 ```bash
-cat > $WS/scripts/roundtrip.py <<'PYEOF'
+cat > /M101/yue2/scripts/roundtrip.py <<'PYEOF'
 """token -> NAR -> VAE -> flac：把 prep_real.py 出来的 token 渲染成音频。"""
 import glob, os, sys
 import numpy as np, torch, soundfile as sf
@@ -537,7 +595,7 @@ from yue2.modeling_yue2 import YuE2ForCausalLM
 from yue2.modeling_vae import YuE2VAE
 from yue2.nar import synthesize
 
-WS = os.environ["WS"]
+WS = "/M101/yue2"
 NAR_CK = os.environ.get("NAR_CK", f"{WS}/tok/full/nar_lora_joint_v9.safetensors")
 dev = "cuda"
 
@@ -617,18 +675,23 @@ for d in sorted(glob.glob(f"{WS}/real/prep/*")):
     print(f"RENDER DONE {name}", flush=True)
 PYEOF
 
-WS=$WS $PY $WS/scripts/roundtrip.py
+$PY /M101/yue2/scripts/roundtrip.py
 ```
 
 ### 6.5 路线 A 的验收标准
 
-| 检查 | 期望 |
-|---|---|
-| token 数量 | == latent 帧数 == `mert.npy` 行数 |
-| token id 范围 | `[0, 32768)` |
-| 回环音频 | 能播放、48 kHz 立体声、时长 ≈ 原曲 |
-| 重复率 | 相邻 token 相同的比例 < 10%（社区 v5 报告真实音频上 3.0%） |
-| 唯一 token 占比 | 社区的 v4 head 在真实音频上约 16–19% top-1 命中；重复率太高说明 head 没适配你的音频（→ 走路线 B） |
+`roundtrip.py` 每首歌会打一行 `<name>: frames N repeat 0.xxxx unique 0.xxx`，对着这行看：
+
+| 检查 | 期望 | 不达标说明 |
+|---|---|---|
+| `frames` | == latent 帧数 == `mert.npy` 行数 | §6.2 的 `mert-lat frame diff` 不为 0 |
+| token id 范围 | `[0, 32768)` | head 权重不对 |
+| `repeat`（相邻 token 相同的比例） | < 10%（社区 v5 在真实音频上 3.0%） | 太高 = head 没适配你的音频 → 走路线 B |
+| `unique`（唯一 token 占比） | 社区的 head 在真实音频上约 16–19% | 同上 |
+| 回环音频 | 能播放、48 kHz 立体声、时长 ≈ 原曲 | 听感发闷/糊 = NAR LoRA 或 latent 对不上 |
+
+**听完就完了**：路线 A 不改任何权重，只回答一个问题 —— 社区的 head 在你的音频上出的 token 健不健康。
+不健康（`repeat` 高、`unique` 低）才需要路线 B 去训 head + NAR LoRA。
 
 ---
 
@@ -646,13 +709,13 @@ joint 训练每一步都要：
 所以必须有三样东西（每首 minted 歌）：
 
 ```
-$WS/yue2-corpus/tracks/<pid>/semantic.npy    真 semantic token
-$WS/yue2-corpus/tracks/<pid>/latent.npy     真 VAE latent
-$WS/yue2-corpus/tracks/<pid>/request.json   {style, lyrics, seed}
-$WS/tok/full/feats/<pid>.npy                MERT 特征（4 层，index 3 = layer 20）
+/M101/yue2/yue2-corpus/tracks/<pid>/semantic.npy    真 semantic token
+/M101/yue2/yue2-corpus/tracks/<pid>/latent.npy     真 VAE latent
+/M101/yue2/yue2-corpus/tracks/<pid>/request.json   {style, lyrics, seed}
+/M101/yue2/tok/full/feats/<pid>.npy                MERT 特征（4 层，index 3 = layer 20）
 ```
 
-下载，**直接落到 `/M101/dataset/yue2-minted-corpus`**（用 `local_dir`，不经过 `/ssd` 的 HF 缓存）。
+下载，**直接落到 `/M101/dataset/yue2-minted-corpus`**（用 `local_dir`，`HF_HOME` 也指到 `/M101/dataset/`，全程不碰 `/ssd`）。
 
 > **`audio.flac` 必须一起下**（路线 B）：`feats/<pid>.npy` 只能由 `extract_full.py` 从 `audio.flac` 算出来（`extract_full.py:19`），
 > 而 `joint.py:55` / `joint_v6.py:55` 是用 `glob(f"{W}/feats/*.npy")` **列 minted 曲目清单**的，`load_m()`（`:57`）在启动时**无条件**读 `feats/<pid>.npy` + `tracks/<pid>/semantic.npy`（不管 `train_head` 是 0 还是 1），`evaluate()` 里的 `minted_top1` 也要它。
@@ -662,8 +725,9 @@ $WS/tok/full/feats/<pid>.npy                MERT 特征（4 层，index 3 = laye
 **全量（推荐）**：`/M101` 剩 277 GB，155 GB 一次下完最省事：
 
 ```bash
-export HF_HOME=/ssd/.cache/huggingface
+export HF_HOME=/M101/dataset/.cache/huggingface   # 注意：不是 /ssd，下载不许占 /ssd
 export DATA=/M101/dataset/yue2-minted-corpus
+mkdir -p $DATA
 $PY - <<'EOF'
 from huggingface_hub import snapshot_download
 p = snapshot_download("Mothersuperior/yue2-minted-corpus", repo_type="dataset",
@@ -675,48 +739,48 @@ EOF
 > `local_dir` 模式下文件是**真文件**（不是指向 `blobs/` 的软链），所以 `/M101/dataset/yue2-minted-corpus/tracks/<pid>/…` 就是最终位置。
 > 目录里还会多一个 `.cache/huggingface/` 元数据目录（huggingface_hub 0.36 的行为），不用管它。
 
-下完把语料**整理成社区脚本要的目录结构**。我们在 `$WS/yue2-corpus/tracks/<pid>/` 建一个真目录，
-里面每个文件一个软链指向 `$DATA/tracks/<pid>/…` —— 这样既不用复制 155 GB，`extract_full.py` 又能直接 `sf.read(f"{d}/audio.flac")`：
+下完把语料**整理成社区脚本要的目录结构**。我们在 `/M101/yue2/yue2-corpus/tracks/<pid>/` 建一个真目录，
+里面每个文件一个软链指向 `$DATA/tracks/<pid>/…` —— 这样既不用复制 155 GB（`/M101/yue2` 和 `$DATA` 现在同在 `/M101`，软链零成本），`extract_full.py` 又能直接 `sf.read(f"{d}/audio.flac")`：
 
 ```bash
 SRC=/M101/dataset/yue2-minted-corpus
-mkdir -p $WS/yue2-corpus/tracks
+mkdir -p /M101/yue2/yue2-corpus/tracks
 for d in "$SRC"/tracks/*/; do
   pid=$(basename "$d")
-  mkdir -p "$WS/yue2-corpus/tracks/$pid"
+  mkdir -p "/M101/yue2/yue2-corpus/tracks/$pid"
   for f in audio.flac semantic.npy latent.npy request.json item.json config.json; do
-    [ -e "$d$f" ] && ln -sfn "$d$f" "$WS/yue2-corpus/tracks/$pid/$f"
+    [ -e "$d$f" ] && ln -sfn "$d$f" "/M101/yue2/yue2-corpus/tracks/$pid/$f"
   done
 done
-ls $WS/yue2-corpus/tracks | wc -l          # 应该是 4720
+ls /M101/yue2/yue2-corpus/tracks | wc -l          # 应该是 4720
 ```
 
 体积核对：全量 ≈ **155 GB**（`audio.flac` 149.3 GB + `latent.npy` 5.14 GB + `semantic.npy` 80 MB + json 20 MB）。
 只下 json/latent/semantic 是 5.3 GB，但那样路线 B 跑不起来（见上面的说明）。
 
 > 想先只跑通流程：给 `snapshot_download` 加 `allow_patterns`（**记得把 `audio.flac` 带上**），例如
-> `allow_patterns=["tracks/<pid 前缀>*/audio.flac", "tracks/<pid 前缀>*/semantic.npy", …]`，然后 `ls $WS/yue2-corpus/tracks | wc -l` 确认数量。
+> `allow_patterns=["tracks/<pid 前缀>*/audio.flac", "tracks/<pid 前缀>*/semantic.npy", …]`，然后 `ls /M101/yue2/yue2-corpus/tracks | wc -l` 确认数量。
 > `joint_v6.py` 的 `MINTED_CAP` 默认 4,000，语料少于 4,000 首时自动按实际数量走；`joint.py` 没有上限，会把**全部** `feats/` 读进内存。
 
 ### 7.2 算 minted 的 MERT 特征
 
-`extract_full.py` 读 `audio.flac` 产出 `feats/<pid>.npy`（`[4,T,1024]` fp16，≈8.3 MB/首，全量 4,720 首 ≈ 39 GB，落在 `/ssd` 的 `$WS/tok/full/feats/`）。
+`extract_full.py` 读 `audio.flac` 产出 `feats/<pid>.npy`（`[4,T,1024]` fp16，≈8.3 MB/首，全量 4,720 首 ≈ 39 GB，落在 `/M101/yue2/tok/full/feats/`，不占 `/ssd`）。
 它是路线 B 的硬前提（见 §7.1），并且要 **scipy**（`extract_full.py:3` 的 `resample_poly` → §3.1 得先装好）+ 3090（§3.4）。
 
-- §7.1 下了**全量** → 跳过办法 A 的下载段，直接 `cd $WS/scripts && $PY extract_full.py`（4,720 首 ≈ 4 小时）
+- §7.1 下了**全量** → 跳过办法 A 的下载段，直接 `cd /M101/yue2/scripts && $PY extract_full.py`（4,720 首 ≈ 4 小时）
 - §7.1 只下了 N 首 → 用办法 A 补 `audio.flac`
 
 **办法 A（只下 N 首时才用）**：补下前 N 首的音频，跑 `extract_full.py`
 
 ```bash
 # 先列出要下的 pid（从已经摆好的 tracks 目录里挑）
-ls $WS/yue2-corpus/tracks | head -1000 > /ssd/work/pids_1000.txt
+ls /M101/yue2/yue2-corpus/tracks | head -1000 > /M101/yue2/pids_1000.txt
 
-$PY - <<'EOF'
+HF_HOME=/M101/dataset/.cache/huggingface $PY - <<'EOF'
 import os
 from huggingface_hub import hf_hub_download
-WS = os.environ["WS"]
-for pid in open("/ssd/work/pids_1000.txt").read().split():
+WS = "/M101/yue2"
+for pid in open("/M101/yue2/pids_1000.txt").read().split():
     p = hf_hub_download("Mothersuperior/yue2-minted-corpus", f"tracks/{pid}/audio.flac",
                         repo_type="dataset",
                         local_dir="/M101/dataset/yue2-minted-corpus")
@@ -727,7 +791,7 @@ for pid in open("/ssd/work/pids_1000.txt").read().split():
 EOF
 # 31 MB/首，1,000 首 ≈ 31 GB，落在 /M101，不占 /ssd
 
-cd $WS/scripts && $PY extract_full.py        # 产出 feats/<pid>.npy，4 层 [4,T,1024] fp16
+cd /M101/yue2/scripts && $PY extract_full.py        # 产出 feats/<pid>.npy，4 层 [4,T,1024] fp16
 ```
 
 **办法 B（零下载）**：用我们自己的 `YuE2Pipeline` 生成 minted 语料（见 §9.2），
@@ -741,11 +805,11 @@ cd $WS/scripts && $PY extract_full.py        # 产出 feats/<pid>.npy，4 层 [4
 ### 7.3 跑 `joint.py`（无音频域损失）
 
 ```bash
-cd $WS/scripts
+cd /M101/yue2/scripts
 export HOLD_TRACK="<held-out 的 prep 目录名>"    # 不设的话 = 第一首
 $PY joint.py my_joint 3000 1 1 \
-    $WS/tok/full/tokenizer_head_joint_v9.safetensors \
-    $WS/tok/full/nar_lora_joint_v9.safetensors \
+    /M101/yue2/tok/full/tokenizer_head_joint_v9.safetensors \
+    /M101/yue2/tok/full/nar_lora_joint_v9.safetensors \
     32
 ```
 
@@ -806,17 +870,17 @@ def audio_path(name):
 ```
 
 `name` 是 prep 目录名。我们的 `song_id` 形如 `rock__song01`，所以 `tag="rock"`、`base="song01"`，
-它会去找 `$WS/ComfyUI/input/train/rock/song01.*`。**要么把原始音频放那儿，要么改这个函数。**
+它会去找 `/M101/yue2/ComfyUI/input/train/rock/song01.*`。**要么把原始音频放那儿，要么改这个函数。**
 
 最省事：建软链。
 
 ```bash
-mkdir -p $WS/ComfyUI/input/train
+mkdir -p /M101/yue2/ComfyUI/input/train
 # 对每个 prep 目录 <tag>__<base>：
-#   $WS/ComfyUI/input/train/<tag>/<base>.flac -> 原始音频
+#   /M101/yue2/ComfyUI/input/train/<tag>/<base>.flac -> 原始音频
 ```
 
-或者干脆改 `audio_path()`，让它直接去 `$WS/real/artist/<name>.*` 找：
+或者干脆改 `audio_path()`，让它直接去 `/M101/yue2/real/artist/<name>.*` 找：
 
 ```python
 def audio_path(name):
@@ -828,15 +892,15 @@ def audio_path(name):
 #### 正式命令
 
 ```bash
-cd $WS/scripts
-mkdir -p $WS/tok/full/listen_real
+cd /M101/yue2/scripts
+mkdir -p /M101/yue2/tok/full/listen_real
 
 # joint_v6.py 用 torch.load，不吃 safetensors —— 先转成 .pt
-WS=$WS $PY - <<'EOF'
-import os, sys, torch
-sys.path.insert(0, os.path.join(os.environ["WS"], "scripts"))
+$PY - <<'EOF'
+import sys, torch
+sys.path.insert(0, "/M101/yue2/scripts")
 from ckpt_io import load_ckpt
-WS = os.environ["WS"]
+WS = "/M101/yue2"
 torch.save(load_ckpt(f"{WS}/tok/full/tokenizer_head_v5_30k.safetensors"), f"{WS}/tok/full/head_init.pt")
 torch.save(load_ckpt(f"{WS}/tok/full/nar_lora_joint_v4.safetensors"),  f"{WS}/tok/full/nar_init.pt")
 print("converted")
@@ -845,7 +909,7 @@ EOF
 export HOLD="<held-out 的 prep 目录名>"
 export MINTED_CAP=4000 AUX_W=4.0 AUX_TMAX=0.4 AUX_FR=150
 $PY joint_v6.py my_audio_loss_run 3000 1 1 \
-    $WS/tok/full/head_init.pt $WS/tok/full/nar_init.pt 32
+    /M101/yue2/tok/full/head_init.pt /M101/yue2/tok/full/nar_init.pt 32
 ```
 
 > `AUX_W` 的四个档位就是社区的 v6–v9 扫描：
@@ -869,8 +933,8 @@ $PY joint_v6.py my_audio_loss_run 3000 1 1 \
 | `real_mel` | 有数值 | 日志里 `real_mel 4.xx dB`。社区 v9 ≈ 4.29 / 4.48 / 4.44 dB |
 | `minted_top1` | 不变（~18.7–19.0%） | 音频损失不能把 head 训歪 |
 | `real_nar` | 几乎不动（0.981 → 0.984） | 音频项和 latent 项**不冲突**是设计目标 |
-| 产出 | `$WS/tok/full/my_audio_loss_run/head_{best,last}.pt`、`lora_{best,last}.pt`、`train.log` | |
-| 回环渲染 | `$WS/tok/full/listen_real/real_pred_my_audio_loss_run_*.flac` | 需要 `mkdir -p listen_real`，否则最后一步崩 |
+| 产出 | `/M101/yue2/tok/full/my_audio_loss_run/head_{best,last}.pt`、`lora_{best,last}.pt`、`train.log` | |
+| 回环渲染 | `/M101/yue2/tok/full/listen_real/real_pred_my_audio_loss_run_*.flac` | 需要 `mkdir -p listen_real`，否则最后一步崩 |
 
 #### 一个必须知道的坑：`best` 是按 latent loss 选的
 
@@ -887,7 +951,7 @@ $PY joint_v6.py my_audio_loss_run 3000 1 1 \
 
 ### 8.1 输入准备
 
-`$WS/real/artist/<name>.flac` + `<name>.lyrics.txt` + `<name>.txt`（§6.1 已备好）。
+`/M101/yue2/real/artist/<name>.flac` + `<name>.lyrics.txt` + `<name>.txt`（§6.1 已备好）。
 
 **歌词必须是完整的、带段落标签的**：
 
@@ -907,13 +971,13 @@ The hook line
 流程：Demucs 分离人声 → MMS_FA 强制对齐 → 每帧「当前该唱哪个词」的目标。
 
 ```bash
-cd $WS/scripts
+cd /M101/yue2/scripts
 $PY cursor_prep.py
 ```
 
 需要 demucs 已装（§3.1）。它会调
-`$WS/yue2venv/bin/python -m demucs --two-stems=vocals -n htdemucs -o $WS/real/stems <flac>`，
-产出 `$WS/real/stems/htdemucs/<name>/vocals.wav`。
+`/M101/yue2/yue2venv/bin/python -m demucs --two-stems=vocals -n htdemucs -o /M101/yue2/real/stems <flac>`，
+产出 `/M101/yue2/real/stems/htdemucs/<name>/vocals.wav`。
 
 **验收**（每行一首）：
 
@@ -935,18 +999,18 @@ CURSOR PREP DONE
 ### 8.3 `ar_prep.py` — 组装 AR 训练集
 
 ```bash
-cd $WS/scripts
+cd /M101/yue2/scripts
 # 用你自己训出来的 head（路线 B 的产物），或者直接用社区的 v9 head
-$PY ar_prep.py $WS/tok/full/my_joint/head_best.pt
+$PY ar_prep.py /M101/yue2/tok/full/my_joint/head_best.pt
 # 没跑过路线 B 的话：
-$PY ar_prep.py $WS/tok/full/tokenizer_head_joint_v9.safetensors
+$PY ar_prep.py /M101/yue2/tok/full/tokenizer_head_joint_v9.safetensors
 ```
 
 它做两件事：
-1. 把 `$WS/real/prep/*` 的 MERT 特征过 head → token，作为**艺术家歌**的 token 流
-2. 把 `$WS/yue2-corpus/tracks/*` 的**真** token 作为 **minted** 数据
+1. 把 `/M101/yue2/real/prep/*` 的 MERT 特征过 head → token，作为**艺术家歌**的 token 流
+2. 把 `/M101/yue2/yue2-corpus/tracks/*` 的**真** token 作为 **minted** 数据
 
-输出 `$WS/real/ar/dataset.pt`，每条：`{name, src, style, lyrics, prefix, codec}`，
+输出 `/M101/yue2/real/ar/dataset.pt`，每条：`{name, src, style, lyrics, prefix, codec}`，
 `src ∈ {artist, minted, minted_val}`。`minted_val` 是 5% 的 pid-hash 留出集，
 它的 loss 应该**保持平稳**（不涨不跌）。
 
@@ -975,7 +1039,7 @@ AR PREP DONE 4732
 ### 8.4 `ar_lora_cursor.py` — 训 AR LoRA
 
 ```bash
-cd $WS/scripts
+cd /M101/yue2/scripts
 export SCHED_STEPS=3000 CK_FROM=600 CK_EVERY=200
 $PY ar_lora_cursor.py my_lora 1600 64 0.5 none 1e-4 0.08
 ```
@@ -1006,32 +1070,32 @@ $PY ar_lora_cursor.py my_lora 1600 64 0.5 none 1e-4 0.08
 
 > **`ladder.sh` 有个 cwd 依赖**：它 `cd /workspace/tok/full` 之后用的是裸命令
 > `python ar_generate.py ...`，所以 `ar_generate.py`（和它 `import` 的 `ckpt_io.py`）
-> **必须放在 `$WS/tok/full/` 里**，否则报 `No such file or directory`。
+> **必须放在 `/M101/yue2/tok/full/` 里**，否则报 `No such file or directory`。
 
 ```bash
-cp $WS/scripts/ar_generate.py $WS/scripts/ckpt_io.py $WS/tok/full/
+cp /M101/yue2/scripts/ar_generate.py /M101/yue2/scripts/ckpt_io.py /M101/yue2/tok/full/
 
 export LADDER_STYLE_TRACK="<歌手目录名>"
 export LADDER_LYRICS="<歌词文件绝对路径>"
 export LADDER_SEED=12
-bash $WS/scripts/ladder.sh my_lora $WS/tok/full/nar_lora_joint_v9.safetensors
+bash /M101/yue2/scripts/ladder.sh my_lora /M101/yue2/tok/full/nar_lora_joint_v9.safetensors
 ```
 
-它会遍历 `$WS/tok/full/my_lora/step-*.pt`，每个都渲染一版同一 prompt，
-输出在 `$WS/tok/full/gen/`（`my_lora_step600_ladder.flac` 这种命名）。
+它会遍历 `/M101/yue2/tok/full/my_lora/step-*.pt`，每个都渲染一版同一 prompt，
+输出在 `/M101/yue2/tok/full/gen/`（`my_lora_step600_ladder.flac` 这种命名）。
 
 可选：`FINALS=<file>`，文件每行 `tag style_track lyrics_file seed`，用 `best.pt` 再渲染若干条。
 
 ### 8.6 `ar_generate.py` — 正式生成
 
 ```bash
-cd $WS/scripts
-$PY ar_generate.py $WS/tok/full/my_lora/step-800.pt \
-                  $WS/tok/full/nar_lora_joint_v9.safetensors \
+cd /M101/yue2/scripts
+$PY ar_generate.py /M101/yue2/tok/full/my_lora/step-800.pt \
+                  /M101/yue2/tok/full/nar_lora_joint_v9.safetensors \
                   out_tag "<style_track 名>" "<lyrics.txt 路径>" 12
 ```
 
-- `<style_track 名>`：指的是 `$WS/real/artist/<name>`（脚本读它的 `.txt` 当 style）
+- `<style_track 名>`：指的是 `/M101/yue2/real/artist/<name>`（脚本读它的 `.txt` 当 style）
 - LoRA 强度：`AR_SCALE=0.8 $PY ar_generate.py ...`
 - 用原版模型：两个 LoRA 参数都传 `none`
 
@@ -1056,7 +1120,7 @@ GEN DONE out_tag 132.4s tokens 3310
 ```
 
 - 168 = 28 层 × 6 个投影（AR 和 NAR 各 168）
-- 输出：`$WS/tok/full/gen/out_tag.flac` + `out_tag_tokens.npy` + `out_tag.json`
+- 输出：`/M101/yue2/tok/full/gen/out_tag.flac` + `out_tag_tokens.npy` + `out_tag.json`
 
 ---
 
@@ -1074,7 +1138,7 @@ GEN DONE out_tag 132.4s tokens 3310
 近邻软标签 CE、dropout 0.2。
 
 ```bash
-cd $WS/scripts
+cd /M101/yue2/scripts
 $PY train_v2.py my_head 30000 1     # <outname> <steps> <use_aug 0|1>
 ```
 
@@ -1087,7 +1151,7 @@ held-out top-1 **18.9%**、top-5 45.0%、top-1-or-neighbour 34.1%。
 （AR 模型直接吐 32,768 码本里的 id），所以完全可以当 minted 语料用：
 
 ```bash
-$PY -m yue2.cli batch --input requests.jsonl --output /ssd/work/minted --concurrency 2
+$PY -m yue2.cli batch --input requests.jsonl --output /M101/dataset/minted --concurrency 2
 ```
 
 生成的每首歌自己带：
@@ -1137,8 +1201,8 @@ $PY -m yue2.cli batch --input requests.jsonl --output /ssd/work/minted --concurr
 **① 把 head 权重固定下来，避免每次联网。**
 
 ```bash
-cp $SNAP/tokenizer_head_joint_v9.safetensors $HOME/../ssd/work/yue2-com/tok/full/
-export YUE2_SEMANTIC_HEAD=/ssd/work/yue2-com/tok/full/tokenizer_head_joint_v9.safetensors
+ln -sfn $SNAP/tokenizer_head_joint_v9.safetensors /M101/yue2/tok/full/
+export YUE2_SEMANTIC_HEAD=/M101/yue2/tok/full/tokenizer_head_joint_v9.safetensors
 ```
 
 `make_semantic.py:86` 已经支持 `YUE2_SEMANTIC_HEAD` 环境变量指向本地文件。
@@ -1189,16 +1253,16 @@ LTAS(reference, estimate) = 10 * log10( mean_P |A_P(reference)| / mean_P |A_P(es
 | # | 症状 | 原因 | 处理 |
 |---|---|---|---|
 | 1 | `IndexError` at `hold=holds[0]` | `joint_v6.py:16` 的 `HOLD` 写死成 `05_crossing_the_frame` | `export HOLD="<prep 目录名>"` |
-| 2 | `aux 0.000` 一直不变 | `audio_path()` 找不到原始音频 → 音频域损失静默消失 | 修 `audio_path()` 或建 `$WS/ComfyUI/input/train/<tag>/<base>.flac` 软链 |
+| 2 | `aux 0.000` 一直不变 | `audio_path()` 找不到原始音频 → 音频域损失静默消失 | 修 `audio_path()` 或建 `/M101/yue2/ComfyUI/input/train/<tag>/<base>.flac` 软链 |
 | 3 | 跑完 3,000 步但指标和 `AUX_W=0` 一模一样 | `AUX_W` 默认 **0** | 永远显式 `export AUX_W=4.0` |
 | 4 | `UnpicklingError` / 权重加载报错 | `joint_v6.py` 用 `torch.load`，不吃 `.safetensors` | 用 `ckpt_io.load_ckpt` 转成 `.pt`（§7.4） |
 | 5 | `IndexError: index 3 is out of bounds` | `joint.py` / `train_v2.py` 只认 4 层特征 | 用 `extract_full.py` 的输出，或换 `joint_v6.py` |
-| 6 | `FileNotFoundError: /workspace/real/...` | 路径没打补丁 | `grep -rn "/workspace" $WS/scripts/` 查漏 |
-| 7 | `demucs: command not found` / `No module named demucs` | §3.1 没装 | 按 §3.1.4 钉版本装（`demucs==4.1.0` + `einops` / `julius` / `lameenc` / `sphn`），并确认 `$WS/yue2venv/bin/python` 软链指向 conda env |
+| 6 | `FileNotFoundError: /workspace/real/...` | 路径没打补丁 | `grep -rn "/workspace" /M101/yue2/scripts/*.py /M101/yue2/scripts/*.sh` 查漏（`.md` / `.json` 里的残留不算） |
+| 7 | `demucs: command not found` / `No module named demucs` | §3.1 没装 | 按 §3.1.4 钉版本装（`demucs==4.1.0` + `einops` / `julius` / `lameenc` / `sphn`），并确认 `/M101/yue2/yue2venv/bin/python` 软链指向 conda env |
 | 8 | 歌词游标 loss 一直是 `nan` | `artist/*.lyrics.txt` 和 `artist_lyrics/*.lyrics.txt` 不一致，或 BPE 把 `\n` 和歌词首字合并了 | 两个文件保持字节一致；确认 `cursor_targets()` 的自检通过 |
 | 9 | `cursor` 一直是 `nan` 但歌词没问题 | `ar_lora_cursor.py:37` 的前缀自检失败：`tok.encode(head+lyrics+"\n")` 不等于 `prefix[1:...]` | 检查歌词首尾字符、段落标签的写法 |
 | 10 | 训到 1,500 步以后开始「背歌」 | 社区原话：past ~1,500 steps the model memorises the songs | 停在 1,600 步以内，用 step-800 起步 |
-| 11 | 最后一步崩在 `sf.write(...)` | `$WS/tok/full/listen_real/` 不存在 | `mkdir -p $WS/tok/full/listen_real` |
+| 11 | 最后一步崩在 `sf.write(...)` | `/M101/yue2/tok/full/listen_real/` 不存在 | `mkdir -p /M101/yue2/tok/full/listen_real` |
 | 12 | `minted_top1` 一路下跌 | 正则化比例被破坏 | 检查 `feats/` 里的 pid 数量和 `held()` 划分 |
 | 13 | `real_repeat` 居高不下 | head 没适配你的音频 | 走路线 B |
 | 14 | OOM（3080 上） | 社区 README 说 24 GB 够（实测 14–18 GB） | 换 3090；或 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` |
@@ -1246,50 +1310,55 @@ LTAS(reference, estimate) = 10 * log10( mean_P |A_P(reference)| / mean_P |A_P(es
 
 ```bash
 # ---- 变量 ----
-export WS=/ssd/work/yue2-com
 export DATA=/M101/dataset/yue2-minted-corpus        # 数据集下载位置（/M101，剩 277 GB）
+export COMW=/M101/dataset/yue2-com-weights          # 社区权重的新下载位置（§5）
+export HF_DATA_HOME=/M101/dataset/.cache/huggingface  # 下载用这个 HF_HOME，别用 /ssd 的
 export PY=/home/luke/miniconda3/envs/yue2/bin/python
-export SNAP=/ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5
+export SNAP=/ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5   # 只读源
 
 # ---- Step 0：环境（先 dry-run，版本必须钉死，见 §3.1）----
-$PY -m pip freeze > /ssd/work/yue2-pip-freeze-before.txt
+mkdir -p /M101/yue2
+$PY -m pip freeze > /M101/yue2/yue2-pip-freeze-before.txt
 $PY -m pip install --dry-run scipy==1.18.1 demucs==4.1.0 einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
 $PY -m pip install scipy==1.18.1 demucs==4.1.0 einops==0.8.2 julius==0.2.8 lameenc==1.9.0 sphn==0.2.1
 
 # ---- Step 1：目录 + 补丁 ----
-mkdir -p $WS/{hf,tok/full/{feats,listen_real,gen},real/{artist,artist_lyrics,prep,stems,ar},yue2-corpus,yue2venv/bin,ComfyUI/input/train}
-ln -sfn /ssd/.cache/huggingface $WS/hf
-ln -sfn /home/luke/miniconda3/envs/yue2/bin/python $WS/yue2venv/bin/python
-mkdir -p $WS/scripts && cp $SNAP/scripts/* $WS/scripts/ && sed -i "s#/workspace#$WS#g" $WS/scripts/*.py $WS/scripts/*.sh
-grep -rn "/workspace" $WS/scripts/ || echo "OK"
+mkdir -p /M101/yue2/{hf,tok/full/{feats,listen_real,gen},real/{artist,artist_lyrics,prep,stems,ar},yue2-corpus,yue2venv/bin,ComfyUI/input/train}
+ln -sfn /ssd/.cache/huggingface /M101/yue2/hf
+ln -sfn /home/luke/miniconda3/envs/yue2/bin/python /M101/yue2/yue2venv/bin/python
+mkdir -p /M101/yue2/scripts && cp $SNAP/scripts/* /M101/yue2/scripts/ && sed -i "s#/workspace#/M101/yue2#g" /M101/yue2/scripts/*.py /M101/yue2/scripts/*.sh
+grep -rn "/workspace" /M101/yue2/scripts/*.py /M101/yue2/scripts/*.sh || echo "OK"
 
 # ---- Step 2：下载权重 ----
-# 见 §5（下载 + 软链到 $WS/tok/full/）
+# 见 §5（新下载落 $COMW，软链到 /M101/yue2/tok/full/；head v9 + 近邻表从 $SNAP 只读引用）
 
 # ---- 路线 A ----
-cd $WS/scripts && $PY prep_real.py
-WS=$WS $PY $WS/scripts/roundtrip.py          # token -> NAR -> VAE -> flac
+cd /M101/yue2/scripts && $PY prep_real.py
+$PY /M101/yue2/scripts/roundtrip.py          # token -> NAR -> VAE -> flac
 
 # ---- 路线 B ----
-cd $WS/scripts && $PY joint.py my_joint 3000 1 1 \
-    $WS/tok/full/tokenizer_head_joint_v9.safetensors \
-    $WS/tok/full/nar_lora_joint_v9.safetensors 32
+# 先下 minted 语料（155 GB 全量，落在 /M101/dataset，不占 /ssd；详见 §7.1）
+HF_HOME=$HF_DATA_HOME $PY -c "from huggingface_hub import snapshot_download; print(snapshot_download('Mothersuperior/yue2-minted-corpus', repo_type='dataset', local_dir='$DATA'))"
+
+cd /M101/yue2/scripts && $PY joint.py my_joint 3000 1 1 \
+    /M101/yue2/tok/full/tokenizer_head_joint_v9.safetensors \
+    /M101/yue2/tok/full/nar_lora_joint_v9.safetensors 32
 
 export HOLD="<held-out 的 prep 目录名>"
 export MINTED_CAP=4000 AUX_W=4.0 AUX_TMAX=0.4 AUX_FR=150
-cd $WS/scripts && $PY joint_v6.py my_audio_loss_run 3000 1 1 \
-    $WS/tok/full/head_init.pt $WS/tok/full/nar_init.pt 32
+cd /M101/yue2/scripts && $PY joint_v6.py my_audio_loss_run 3000 1 1 \
+    /M101/yue2/tok/full/head_init.pt /M101/yue2/tok/full/nar_init.pt 32
 
 # ---- 路线 C ----
-cd $WS/scripts && $PY cursor_prep.py
-cd $WS/scripts && $PY ar_prep.py $WS/tok/full/my_joint/head_best.pt
-cd $WS/scripts && SCHED_STEPS=3000 CK_FROM=600 CK_EVERY=200 \
+cd /M101/yue2/scripts && $PY cursor_prep.py
+cd /M101/yue2/scripts && $PY ar_prep.py /M101/yue2/tok/full/my_joint/head_best.pt
+cd /M101/yue2/scripts && SCHED_STEPS=3000 CK_FROM=600 CK_EVERY=200 \
     $PY ar_lora_cursor.py my_lora 1600 64 0.5 none 1e-4 0.08
-cp $WS/scripts/ar_generate.py $WS/scripts/ckpt_io.py $WS/tok/full/   # ladder.sh 的 cwd 依赖
+cp /M101/yue2/scripts/ar_generate.py /M101/yue2/scripts/ckpt_io.py /M101/yue2/tok/full/   # ladder.sh 的 cwd 依赖
 export LADDER_STYLE_TRACK="<歌名>" LADDER_LYRICS="<lyrics.txt>" LADDER_SEED=12
-bash $WS/scripts/ladder.sh my_lora $WS/tok/full/nar_lora_joint_v9.safetensors
-cd $WS/scripts && $PY ar_generate.py $WS/tok/full/my_lora/step-800.pt \
-    $WS/tok/full/nar_lora_joint_v9.safetensors out_tag "<style_track>" "<lyrics.txt>" 12
+bash /M101/yue2/scripts/ladder.sh my_lora /M101/yue2/tok/full/nar_lora_joint_v9.safetensors
+cd /M101/yue2/scripts && $PY ar_generate.py /M101/yue2/tok/full/my_lora/step-800.pt \
+    /M101/yue2/tok/full/nar_lora_joint_v9.safetensors out_tag "<style_track>" "<lyrics.txt>" 12
 ```
 
 ## 附录 B：关键超参速查
@@ -1318,7 +1387,7 @@ cd $WS/scripts && $PY ar_generate.py $WS/tok/full/my_lora/step-800.pt \
 | 项 | 核对方式 | 结果 |
 |---|---|---|
 | 社区仓库完整源码 | `snapshot_download` 拉全仓，16 个脚本逐行读完 | 1,235 行 |
-| 磁盘余量 | `df -h /ssd /` | /ssd 147 G，/ 18 G |
+| 磁盘余量 | `df -h /M101 /ssd /`（2026-12-14 复核） | /M101 277 G（**空余在这里：数据放 /M101/dataset，工作区放 /M101/yue2**），/ssd 147 G（只读用已有 HF 缓存），/ 18 G |
 | GPU | `nvidia-smi --query-gpu=name,memory.total` | 4× 3080 20 G + 1× 3090 24 G |
 | minted 语料体积 | `HfApi.repo_info(files_metadata=True)` | 4,720 首，155.0 GB（audio 149.3 / latent 5.14 / semantic 0.08） |
 | `MMS_FA` 可用性 | `torchaudio.pipelines.MMS_FA` | 可用（torch 2.10.0+cu128） |
