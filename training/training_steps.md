@@ -7,36 +7,36 @@
 > 本文只讲「怎么做」，所有命令都可以直接复制执行。
 > 我们自己那套标签管线（mp3 → latent / semantic / text.json）见 [`generate_label.md`](./generate_label.md)。
 >
-> 最后核对时间：2026-12-15。脚本行号、参数、文件大小都在本机逐条核过。
+> 最后核对时间：2026-12-16（§5 权重已移入 `/ssd` 缓存，目录行号同步刷新）。脚本行号、参数、文件大小都在本机逐条核过。
 
 ---
 
 ## 目录
 
-> 行号按 2026-12-15 的版本重新核对过；之后再编辑会漂移，以标题为准（`grep -n "^## " training_steps.md`）。
+> 行号按 2026-12-16 的版本重新核对过；之后再编辑会漂移，以标题为准（`grep -n "^## " training_steps.md`）。
 
 ```
 0    一页速览                      :44    四条路线对比 + 核心结论
 1    社区版给了什么                :67    1.1 权重 / 1.2 十六个脚本 / 1.3 外部依赖
-2    本机现实约束                  :116   2.1 硬件 / 2.2 磁盘（数据 /M101/dataset，工作区 /M101/yue2）/ 2.3 语料裁剪
-3    Step 0 环境                   :171   3.1 装 scipy+demucs（钉版本）/ 3.2 MMS_FA 验收 / 3.3 ffmpeg / 3.4 GPU
-4    Step 1 目录骨架 + 路径补丁     :286   工作区 /M101/yue2
-5    Step 2 下载社区资产            :372   权重，不是数据集；新下载落 /M101/dataset/yue2-com-weights
-6    路线 A 推理（不训练）          :421   6.1 输入 / 6.2 prep_real / 6.3 token 算法 / 6.4 回环 / 6.5 验收
-7    路线 B head + NAR LoRA        :709   复现社区 v6–v9 的主战场
-     7.1 下载 minted 语料           :714   数据下载命令在 :744，软链整理在 :761
-     7.2 算 MERT 特征 feats/        :780
-     7.3 joint.py                   :822
-     7.4 joint_v6.py（三个坑）       :858
-8    路线 C 艺术家 AR LoRA         :965   8.1 输入 / 8.2 cursor_prep / 8.3 ar_prep / 8.4 训练 / 8.5 ladder / 8.6 生成
-9    路线 D 从零重训 head           :1145
-10   接回我们自己的 training/ 流水线 :1205
-11   社区 vs 我们（三个可改进点）    :1236
-12   故障排查表（15 条）            :1270
-13   验收清单                       :1292
-附录 A 命令速查                     :1328
-附录 B 关键超参                     :1378
-附录 C 本地核对记录                  :1399
+2    本机现实约束                  :119   2.1 硬件 / 2.2 磁盘（数据 /M101/dataset，工作区 /M101/yue2）/ 2.3 语料裁剪
+3    Step 0 环境                   :174   3.1 装 scipy+demucs（钉版本）/ 3.2 MMS_FA 验收 / 3.3 ffmpeg / 3.4 GPU
+4    Step 1 目录骨架 + 路径补丁     :289   工作区 /M101/yue2
+5    Step 2 备好社区资产            :383   权重，不是数据集；四个权重都已在 /ssd 缓存，本步只做软链，不下载
+6    路线 A 推理（不训练）          :422   6.1 输入 / 6.2 prep_real / 6.3 token 算法 / 6.4 回环 / 6.5 验收
+7    路线 B head + NAR LoRA        :710   复现社区 v6–v9 的主战场
+     7.1 下载 minted 语料           :715   数据下载命令在 :750，软链整理在 :764
+     7.2 算 MERT 特征 feats/        :781
+     7.3 joint.py                   :823
+     7.4 joint_v6.py（三个坑）       :859
+8    路线 C 艺术家 AR LoRA         :966   8.1 输入 / 8.2 cursor_prep / 8.3 ar_prep / 8.4 训练 / 8.5 ladder / 8.6 生成
+9    路线 D 从零重训 head           :1146
+10   接回我们自己的 training/ 流水线 :1206
+11   社区 vs 我们（三个可改进点）    :1237
+12   故障排查表（15 条）            :1271
+13   验收清单                       :1293
+附录 A 命令速查                     :1329
+附录 B 关键超参                     :1382
+附录 C 本地核对记录                  :1403
 ```
 
 ---
@@ -58,8 +58,8 @@
 **核心结论先说**：
 
 1. **路线 A 不需要训练**，10 分钟就能验收：用社区已发布的 head + NAR LoRA，把你的一段录音编码成 token 再渲染回音频（§6）。我们自己的 `training/scripts/make_semantic.py` 是 head 推理路径的等价实现（§10.1），但 §6 仍然走社区脚本，因为还要听回环音频。
-2. **路线 B/C 需要 minted 正则化数据**。社区 README 说下 100 MB 的 regularizer pack 就够，但**代码里 `ar_prep.py` 读的是完整的 minted 语料目录**（§8.3）。完整语料 155 GB，`/ssd` 只剩 147 GB 放不下 —— 所以数据集统一下到 `/M101/dataset/yue2-minted-corpus`（`/M101` 剩 277 GB，全量也放得下）。按路线裁剪仍然值得做，但省的是**下载时间**而不是空间（§2.3）。
-3. **工作区整体放 `/M101/yue2`**：它必然含数据（`feats/` ≈ 39 GB、训练产物、`gen/`），所以和数据集放在同一块盘。`/ssd` 只保留**已有**的 HF 模型缓存，只读、不搬（§2.2）。
+2. **路线 B/C 需要 minted 正则化数据**。社区 README 说下 100 MB 的 regularizer pack 就够，但**代码里 `ar_prep.py` 读的是完整的 minted 语料目录**（§8.3）。完整语料 155 GB，`/ssd` 只剩 147 GB 放不下 —— 所以数据集统一下到 `/M101/dataset/yue2-minted-corpus`（**已下完**；下载时 `/M101` 剩 277 GB，现在只剩 119 GB）。按路线裁剪仍然值得做，但省的是**下载时间**而不是空间（§2.3）。
+3. **工作区整体放 `/M101/yue2`**：它必然含数据（`feats/` 全量 4 层 ≈ **164.6 GB**、训练产物、`gen/`），所以和数据集放在同一块盘。`/ssd` 只保留**已有**的 HF 模型缓存，只读、不搬（§2.2）。⚠️ 但 `/M101` 现在只剩 119 GB，**全量 `feats/` 放不下**（§2.2 / §9.3）。
 4. 社区的 `joint_v6.py` 有三个坑（held-out 名字写死、音频损失静默消失、权重不吃 `.safetensors`），不先读 §7.4 就会白跑几小时。
 
 ---
@@ -71,9 +71,9 @@
 | 文件 | 大小 | 内容 | 本机已有？ |
 |---|---:|---|---|
 | `tokenizer_head_joint_v9.safetensors` | 163.3 MB | 音频 → semantic token 的 head（v9，含音频域损失训练） | ✅ 已缓存 |
-| `nar_lora_joint_v9.safetensors` | 134.0 MB | NAR 分支 LoRA（v9 配套） | ❌ 需下载 |
-| `tokenizer_head_v5_30k.safetensors` | 163.3 MB | v5 head（v6–v9 的**共同初始化点**） | ❌ 需下载 |
-| `nar_lora_joint_v4.safetensors` | 134.0 MB | v4 NAR LoRA（v6–v9 的**共同初始化点**） | ❌ 需下载 |
+| `nar_lora_joint_v9.safetensors` | 134.0 MB | NAR 分支 LoRA（v9 配套） | ✅ 已缓存 |
+| `tokenizer_head_v5_30k.safetensors` | 163.3 MB | v5 head（v6–v9 的**共同初始化点**） | ✅ 已缓存 |
+| `nar_lora_joint_v4.safetensors` | 134.0 MB | v4 NAR LoRA（v6–v9 的**共同初始化点**） | ✅ 已缓存 |
 | `tokenizer_head_joint_v8/v5/v4.safetensors` | 各 163 MB | 中间版本 | ❌ 可选 |
 | `nar_lora_joint_v8/v5/v4.safetensors` | 各 134 MB | 中间版本 | ❌ 可选 |
 | `*.bf16.safetensors` | 一半大小 | fp16 版本，head top-1 与 fp32 一致率 98.6% | ❌ 可选（省盘） |
@@ -82,6 +82,9 @@
 | `assets/sem_nbr_cos.npy` | 2.0 MB | 近邻余弦相似度 | ✅ 已缓存 |
 
 > `assets/` 里那两张表，和我们 `training/assets/` 里的同名文件 **md5 完全一致**（2,097,280 字节），不用重复下载。
+
+> 2026-12-16：`nar_lora_joint_v9` / `tokenizer_head_v5_30k` / `nar_lora_joint_v4` 已从 `/M101/dataset/yue2-com-weights` 移入 `/ssd` 的 hub 缓存
+> （`blobs/<LFS sha256>` + `snapshots/e2e63d859f…/` 软链，sha256 与远端 LFS oid 逐一相同），所以这三个也是 ✅ 已缓存。详见 §5。
 
 ### 1.2 脚本（16 个，共 1,235 行）
 
@@ -128,22 +131,24 @@
 ### 2.2 磁盘
 
 ```
-/ssd    1.9T   已用 92%   剩 147 GB   ← 已经很满；只放**已有**的 HF 模型缓存（只读），不再写任何新东西
+/ssd    1.9T   已用 92%   剩 146 GB   ← 已经很满；只放**已有**的 HF 模型缓存（只读），不再写任何新东西
 /       916G   已用 98%   剩  18 GB   ← /home 也在这一块，不够放工作区
-/M101   458G   已用 37%   剩 277 GB   ← **空余磁盘在这里；数据放 /M101/dataset，工作区放 /M101/yue2**
+/M101   458G   已用 73%   剩 119 GB   ← 数据放 /M101/dataset，工作区放 /M101/yue2；**minted 语料已下完，占掉 156 GB**
 ```
 
-（2026-12-14 用 `df -h /M101 /ssd /` 复核，数值同上。）
+（2026-12-17 用 `df -h /M101 /ssd /` 复核，数值同上。12-14 时 `/M101` 还剩 277 GB，语料下完后只剩 119 GB。）
 
 所以：
 
 - ❌ 不能把工作区放 `/home`
-- ❌ **不要往 `/ssd` 写任何新东西** —— 只剩 147 GB，minted 全量 155 GB 直接写不下
+- ❌ **不要往 `/ssd` 写任何新东西** —— 只剩 146 GB，minted 全量 155 GB 直接写不下
 - ✅ **所有数据统一放 `/M101/dataset/`**：minted 语料 → `/M101/dataset/yue2-minted-corpus`；我们自己的 `labels/`、`netease_cache/`、自建 minted（§9.2）也放这儿
-- ✅ **工作区放 `/M101/yue2`**：工作区必然含数据（`feats/` ≈ 39 GB、训练产物、`gen/`），所以整个搬到 `/M101`，和数据集同一块盘（软链、`mv` 都是同盘操作）
+- ✅ **工作区放 `/M101/yue2`**：工作区必然含数据（`feats/` 全量 4 层 ≈ 164.6 GB、训练产物、`gen/`），所以整个搬到 `/M101`，和数据集同一块盘（软链、`mv` 都是同盘操作）
 - ✅ 模型权重继续用 `/ssd` 上**已有**的 HF 缓存（`/ssd/.cache/huggingface`），**只读、不搬**；新下载一律 `HF_HOME=/M101/dataset/.cache/huggingface`
 - ✅ minted 语料仍建议按路线裁剪（§2.3），但现在省的是**下载时间**，不是空间
-- ⚠️ 预算：minted 155 GB + `feats/` 39 GB ≈ 194 GB，`/M101` 剩 277 GB，装得下，但别再往 `/M101` 堆别的大件
+- ❌ **预算已经爆了**：minted 155 GB 已下完，`/M101` 从 277 GB 掉到 **119 GB**；而 `feats/` 全量 4 层要 **≈164.6 GB**
+  （实测 8192 B/帧 × 21,577,191 帧，平均 4571 帧/首）→ **放不下**。三条路：① 只算一部分（`extract_full.py 1000` ≈ 35 GB）；
+  ② 只留 layer 20（≈41.2 GB，但 `joint.py` / `train_v2.py` 硬取 `[3]` 就废了，只有 `joint_v6.py` 能用）；③ 换盘/扩容
 
 ### 2.3 minted 语料裁剪方案
 
@@ -301,7 +306,7 @@ mkdir -p /M101/yue2/{hf,tok/full/{feats,listen_real,gen},real/{artist,artist_lyr
 | 路径 | 谁在读 | 内容 |
 |---|---|---|
 | `/M101/yue2/hf` | 所有脚本的 `HF_HOME` | → `/ssd/.cache/huggingface`（**只读**，已有的模型缓存，不搬） |
-| `/M101/yue2/tok/full` | `joint*.py` 的 `W` | 训练产物 + `feats/`（≈39 GB）+ `sem_nbr_*.npy` + `listen_real/` + `gen/` |
+| `/M101/yue2/tok/full` | `joint*.py` 的 `W` | 训练产物 + `feats/`（现在 50 首 1.74 GB；全量 4 层 ≈164.6 GB，放不下）+ `sem_nbr_*.npy` + `listen_real/` + `gen/` |
 | `/M101/yue2/real/artist` | `prep_real.py` 的 `SRC`、`ar_prep.py`、`ar_generate.py` | `<name>.flac` / `<name>.txt` / `<name>.lyrics.txt` |
 | `/M101/yue2/real/artist_lyrics` | `ar_prep.py` 的 `LYD`、`cursor_prep.py` 的 `LYD` | `<name>.lyrics.txt`（**权威歌词**） |
 | `/M101/yue2/real/prep` | `prep_real.py` 的 `OUT`、其它脚本的 `RP` | `<name>/{mert.npy,lat.npy,prefix.npy,cursor_words.npy}` |
@@ -321,7 +326,8 @@ ln -sfn /home/luke/miniconda3/envs/yue2/bin/python /M101/yue2/yue2venv/bin/pytho
 软链 python 的 `sys.prefix` 会正确解析到 conda env（已实测），所以 `demucs` 能被 `-m demucs` 找到。
 
 > `/M101/yue2/hf` 指向 `/ssd` 上**已有**的模型缓存（YuE2-3B / YuE2-Vae / MERT / 社区权重仓），**只读、不搬**。
-> 任何**新下载**都要显式覆盖 `HF_HOME=/M101/dataset/.cache/huggingface`（§5、§7.1），否则会往 `/ssd` 写。
+> 任何**新下载**都要显式覆盖 `HF_HOME=/M101/dataset/.cache/huggingface`（§7.1），否则会往 `/ssd` 写。
+> §5 的四个权重已经在 `/ssd` 的社区快照里（2026-12-16 核对），**不需要新下载**，只做软链。
 
 ### 4.3 打路径补丁
 
@@ -343,6 +349,13 @@ sed -i "s#/workspace#/M101/yue2#g" *.py *.sh
 ```bash
 HF_HOME=/M101/dataset/.cache/huggingface /home/luke/miniconda3/envs/yue2/bin/python -c "from huggingface_hub import snapshot_download; print(snapshot_download('Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4', local_dir='/M101/dataset/yue2-com-repo'))"
 ```
+
+> **不要跑这条**（2026-12-15 核对）。理由：
+> 1. `/ssd` 上的社区快照**已经在**：`/ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f…/` 下 `scripts/` 有 17 个文件（16 脚本 + `joint_v6_release.json`），另有 `README.md`、`assets/`、`tokenizer_head_joint_v9.safetensors`；commit `e2e63d859f…` 与远端 main 的 sha 一致。
+> 2. 上面 §4.3 的 `cp` 源路径、§5 第 400-410 行的软链，指向的**都是这个 `/ssd` 快照**。真跑了这条，就得按下面那条把全文出现的 `/ssd/.cache/huggingface/hub/models--Mothersuperior-…/snapshots/e2e63d859f…` 全部替换成 `/M101/dataset/yue2-com-repo`，反而把已经能用的流程打乱。
+> 3. `/M101/dataset/yue2-com-repo` 目前**不存在**，说明这条从未执行过（`bash_history` 里也没有）。
+>
+> 别和 §7.1 的数据集下载搞混 —— 那是另一个仓：`snapshot_download("Mothersuperior/yue2-minted-corpus", repo_type="dataset", local_dir="/M101/dataset/yue2-minted-corpus")`，已下完（4,720 首 / 155 GB）。本条是**模型仓**（脚本 + 权重），不是数据集。
 
 下完之后，把本节和 §5 里出现的 `/ssd/.cache/huggingface/hub/models--Mothersuperior-…/snapshots/e2e63d859f…` 全部换成 `/M101/dataset/yue2-com-repo` —— 下面所有命令都是按「快照在 `/ssd`」写的。
 
@@ -369,36 +382,28 @@ grep -rn "/workspace" /M101/yue2/scripts/*.py /M101/yue2/scripts/*.sh || echo "O
 
 ---
 
-## 5. Step 2 — 下载社区资产
+## 5. Step 2 — 备好社区资产（权重已在 `/ssd` 缓存，无需下载）
 
-社区仓库里只有 head v9 和两张近邻表已经在本机缓存里，另外三个权重要新下（≈431 MB）。
-**新下载一律落 `/M101/dataset`，不碰 `/ssd`**（§2.2）：
+四个权重（head v9、v5 head、v4/v9 NAR LoRA）和两张近邻表**现在全部在 `/ssd` 的社区快照里**（2026-12-16 核对），
+**本步不需要任何下载**，只把权重软链进 `tok/full/`：
 
 ```bash
-export HF_HOME=/M101/dataset/.cache/huggingface # 覆盖 §4.2 的 /ssd 缓存，下载不许写 /ssd
-mkdir -p /M101/dataset/yue2-com-weights
-/home/luke/miniconda3/envs/yue2/bin/python - <<'EOF'
-import os
-from huggingface_hub import hf_hub_download
-REPO = "Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4"
-COMW = "/M101/dataset/yue2-com-weights"
-WANT = [
-    "nar_lora_joint_v9.safetensors",         # 路线 B/C 的 NAR LoRA
-    "tokenizer_head_v5_30k.safetensors",     # joint_v6 的初始化 head
-    "nar_lora_joint_v4.safetensors",         # joint_v6 的初始化 NAR LoRA
-]
-for f in WANT:
-    p = hf_hub_download(REPO, f, local_dir=COMW)
-    print("ok", f, "->", p)
-    # 软链进 tok/full/，后面所有脚本都从那儿取
-    dst = os.path.join("/M101/yue2/tok/full", os.path.basename(f))
-    if not os.path.exists(dst):
-        os.symlink(p, dst)
-EOF
+SNAP=/ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5
 
-# head v9 已经在 /ssd 的快照里（只读），直接软链，不重复下载
-ln -sfn /ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5/tokenizer_head_joint_v9.safetensors /M101/yue2/tok/full/
+# 四个权重都在快照里（只读），直接软链，不下载
+ln -sfn $SNAP/nar_lora_joint_v9.safetensors       /M101/yue2/tok/full/   # 路线 B/C 的 NAR LoRA
+ln -sfn $SNAP/tokenizer_head_v5_30k.safetensors   /M101/yue2/tok/full/   # joint_v6 的初始化 head
+ln -sfn $SNAP/nar_lora_joint_v4.safetensors       /M101/yue2/tok/full/   # joint_v6 的初始化 NAR LoRA
+ln -sfn $SNAP/tokenizer_head_joint_v9.safetensors /M101/yue2/tok/full/   # 路线 A/B 的 head
 ```
+
+> **不要再跑原来那段下载**（`hf_hub_download(REPO, f, local_dir="/M101/dataset/yue2-com-weights")`）：
+> 2026-12-14 曾按它把 3 个权重（≈431 MB）下到 `/M101/dataset/yue2-com-weights`；2026-12-16 已按 hub 缓存规范移入 `/ssd`
+> （`blobs/<LFS sha256>` + `snapshots/e2e63d859f…/<name>` 软链，sha256 与远端 LFS oid 逐一相同），`/M101/dataset/yue2-com-weights` 已删除。
+> 现在 `HF_HOME=/ssd/.cache/huggingface` 下 `hf_hub_download(..., local_files_only=True)` 四个权重**全部离线命中**，再跑只会往 `/M101` 重复下一份。
+>
+> 「新下载不写 `/ssd`」这条规则（§2.2）现在只针对**数据集**：155 GB 的 minted 语料 `/ssd` 剩 146 GB 放不下，仍按 §7.1 用
+> `HF_HOME=/M101/dataset/.cache/huggingface` 落 `/M101/dataset/yue2-minted-corpus`。
 
 近邻表也要拷进 `tok/full/`（`joint.py:60` / `joint_v6.py:61` 从那里读）：
 
@@ -410,11 +415,9 @@ md5sum /M101/yue2/tok/full/sem_nbr_*.npy \
        /ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5/assets/sem_nbr_*.npy
 ```
 
-**总下载量**：新下 3 个权重 ≈ 431 MB，落 `/M101/dataset/yue2-com-weights`；
-`tokenizer_head_joint_v9.safetensors`（163 MB）和 `assets/sem_nbr_*.npy` 已在 `/ssd` 的快照里，**只读引用**（软链 / 拷贝），不重复下载。
+**总下载量：0**（2026-12-16 起）。四个权重 + `assets/sem_nbr_*.npy` 都在 `/ssd` 的快照里，**只读引用**（软链 / 拷贝），不重复下载。
 
-> `local_dir` 模式下文件是**真文件**，所以 `/M101/dataset/yue2-com-weights/<file>` 就是最终位置（目录里会多一个 `.cache/huggingface/` 元数据目录，不用管）。
-> `/ssd` 上的社区仓库快照（路径见 §4.3 第一条命令）只当**只读源**用：脚本（§4.3）、head v9、近邻表都从那儿读，不往里写。
+> `/ssd` 上的社区仓库快照（路径见 §4.3 第一条命令）是**唯一来源**：脚本（§4.3）、四个权重、近邻表都从那儿读，不往里写。
 
 ---
 
@@ -432,7 +435,7 @@ md5sum /M101/yue2/tok/full/sem_nbr_*.npy \
 | 用到的权重 | 干什么 | 在哪（§5 已备好） |
 |---|---|---|
 | `tokenizer_head_joint_v9` | 特征 → semantic token（每 40 ms 一帧，32,768 码本） | `/M101/yue2/tok/full/`（软链自 `/ssd` 上的社区快照，§4.3） |
-| `nar_lora_joint_v9` | token → latent（合并进 YuE2-3B 的 NAR 分支） | `/M101/yue2/tok/full/`（软链自 `/M101/dataset/yue2-com-weights`） |
+| `nar_lora_joint_v9` | token → latent（合并进 YuE2-3B 的 NAR 分支） | `/M101/yue2/tok/full/`（软链自 `/ssd` 上的社区快照，§5） |
 | `m-a-p/MERT-v2-FullSong` | 波形 → 特征（layer 20） | `/M101/yue2/hf` → `/ssd` 缓存 |
 | `m-a-p/YuE2-Vae` | latent → 波形 | 同上 |
 | `m-a-p/YuE2-3B` | NAR 的基座模型 | 同上 |
@@ -698,7 +701,7 @@ PYEOF
 | `frames` | == latent 帧数 == `mert.npy` 行数 | §6.2 的 `mert-lat frame diff` 不为 0 |
 | token id 范围 | `[0, 32768)` | head 权重不对 |
 | `repeat`（相邻 token 相同的比例） | < 10%（社区 v5 在真实音频上 3.0%） | 太高 = head 没适配你的音频 → 走路线 B |
-| `unique`（唯一 token 占比） | 社区的 head 在真实音频上约 16–19% | 同上 |
+| `unique`（唯一 token 占比） | **没有固定阈值**——随歌长下降。实测同一个 v9 head 在 minted 曲目上：2663 帧 → 0.620、8024 帧 → 0.285（基准表见 [test_A.md](./test_A.md) §5.5） | 明显低于**同长度**基准 = head 塌成少数几个 token → 走路线 B |
 | 回环音频 | 能播放、48 kHz 立体声、时长 ≈ 原曲 | 听感发闷/糊 = NAR LoRA 或 latent 对不上 |
 
 **听完就完了**：路线 A 不改任何权重，只回答一个问题 —— 社区的 head 在你的音频上出的 token 健不健康。
@@ -739,7 +742,7 @@ joint 训练每一步都要：
 
 下载**直接落到 `/M101/dataset/yue2-minted-corpus`**（用 `local_dir`，`HF_HOME` 也指到 `/M101/dataset/`，全程不碰 `/ssd`）。
 
-**全量（推荐）**：`/M101` 剩 277 GB，155 GB 一次下完最省事：
+**全量（推荐）**：`/M101` 当时剩 277 GB，155 GB 一次下完最省事（**本机已下完**；现在 `/M101` 剩 119 GB）：
 
 ```bash
 export HF_HOME=/M101/dataset/.cache/huggingface   # 注意：不是 /ssd，下载不许占 /ssd
@@ -779,10 +782,10 @@ ls /M101/yue2/yue2-corpus/tracks | wc -l          # 应该是 4720
 
 ### 7.2 算 minted 的 MERT 特征
 
-`extract_full.py` 读 `audio.flac` 产出 `feats/<pid>.npy`（`[4,T,1024]` fp16，≈8.3 MB/首，全量 4,720 首 ≈ 39 GB，落在 `/M101/yue2/tok/full/feats/`，不占 `/ssd`）。
+`extract_full.py` 读 `audio.flac` 产出 `feats/<pid>.npy`（`[4,T,1024]` fp16，**实测平均 35.6 MB/首** = 8192 B/帧，全量 4,720 首 ≈ **164.6 GB**，落在 `/M101/yue2/tok/full/feats/`，不占 `/ssd`）—— ⚠️ `/M101` 只剩 119 GB，**全量放不下**，见 §2.2。
 它是路线 B 的硬前提（见 §7.1），并且要 **scipy**（`extract_full.py:3` 的 `resample_poly` → §3.1 得先装好）+ 3090（§3.4）。
 
-- §7.1 下了**全量** → 直接 `cd /M101/yue2/scripts && /home/luke/miniconda3/envs/yue2/bin/python extract_full.py`（4,720 首 ≈ 4 小时），下面两条都不用看
+- §7.1 下了**全量** → 直接 `cd /M101/yue2/scripts && /home/luke/miniconda3/envs/yue2/bin/python extract_full.py`（实测 1.7 s/首 → 4,720 首 ≈ 2.2 小时；**但磁盘放不下 164.6 GB**，先看 §2.2），下面两条都不用看
 - §7.1 只下了 N 首 → 先按下面「补下音频」把 `audio.flac` 补齐
 - 压根不想下 → 看下面「零下载」
 
@@ -1192,13 +1195,15 @@ held-out top-1 **18.9%**、top-5 45.0%、top-1-or-neighbour 34.1%。
 
 | 项 | 数字 |
 |---|---|
-| `extract_full.py` | 4,720 首 × 约 3 s/首（3090）≈ 4 小时；输出 4 层 fp16 ≈ 39 GB |
+| `extract_full.py` | 4,720 首 × 实测 1.7 s/首（3090）≈ 2.2 小时；输出 4 层 fp16 ≈ **164.6 GB**（`/M101` 剩 119 GB，放不下） |
 | `train_v2.py` 30,000 步 | batch 32 × 512 帧 ≈ 12–20 小时 |
 | `joint.py` 3,000 步 | ≈ 3–5 小时 |
 | `joint_v6.py` 3,000 步（含 VAE 解码）| ≈ 6–10 小时 |
 
-**磁盘**：`feats/` 是大头（4,720 × 约 8.3 MB ≈ 39 GB）。如果只留 layer 20
-（`joint_v6.py` 兼容单层布局），可以砍到 10 GB。
+**磁盘**：`feats/` 是大头，而且比旧估算大 4 倍 —— 实测 8192 B/帧 × 21,577,191 帧（平均 4571 帧/首）
+→ 4 层全量 ≈ **164.6 GB**，而 `/M101` 只剩 119 GB → **放不下**。只留 layer 20 能砍到 ≈ 41.2 GB
+（`joint_v6.py` 兼容单层布局，但 `joint.py` / `train_v2.py` 硬取 `[3]` 就废了）；或者只算一部分
+（`extract_full.py 1000` ≈ 35 GB）。
 
 ---
 
@@ -1343,8 +1348,11 @@ mkdir -p /M101/yue2/scripts \
   && sed -i "s#/workspace#/M101/yue2#g" /M101/yue2/scripts/*.py /M101/yue2/scripts/*.sh
 grep -rn "/workspace" /M101/yue2/scripts/*.py /M101/yue2/scripts/*.sh || echo "OK"
 
-# ---- Step 2：下载权重 ----
-# 见 §5：三个权重下到 /M101/dataset/yue2-com-weights 再软链进 /M101/yue2/tok/full/；head v9 + 近邻表从 /ssd 的社区快照只读引用
+# ---- Step 2：备好权重（无需下载）----
+# 见 §5：四个权重 + 近邻表全部从 /ssd 的社区快照只读引用，软链/拷贝进 /M101/yue2/tok/full/
+SNAP=/ssd/.cache/huggingface/hub/models--Mothersuperior--yue2-mothersuperior-realaudio-tokenizer-v4/snapshots/e2e63d859f3af879baf1b4d4e9f22d1eeda6fde5
+for f in nar_lora_joint_v9.safetensors tokenizer_head_v5_30k.safetensors nar_lora_joint_v4.safetensors tokenizer_head_joint_v9.safetensors; do ln -sfn $SNAP/$f /M101/yue2/tok/full/; done
+cp $SNAP/assets/sem_nbr_idx.npy $SNAP/assets/sem_nbr_cos.npy /M101/yue2/tok/full/
 
 # ---- 路线 A ----
 cd /M101/yue2/scripts && /home/luke/miniconda3/envs/yue2/bin/python prep_real.py
